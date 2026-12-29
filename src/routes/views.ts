@@ -12,7 +12,8 @@
 import type { RouteDef } from "../router/router";
 import { MILESTONES } from "../about/milestones";
 import { PROJECTS, bySlug } from "./projects";
-import { WALK, WALK_SIGNS } from "../about/layout";
+import { WALK } from "../about/layout";
+import { mapMarkup } from "../about/map";
 
 const esc = (s: string): string =>
   s.replace(/[&<>"']/g, (c) =>
@@ -49,12 +50,8 @@ const home: RouteDef = {
     ${WALK
       ? `<div class="walk-ui">
           <p class="hint" data-hint role="status"></p>
-          <nav class="jumps" aria-label="Jump to a place on the beach">
-            <button type="button" data-jump="-1">Start</button>
-            ${WALK_SIGNS.map((s, i) =>
-              s.jump ? `<button type="button" data-jump="${i}">${esc(s.jump)}</button>` : "").join("")}
-          </nav>
-        </div>`
+          <button type="button" class="map-open" data-map-open aria-haspopup="dialog">Map</button>
+        </div>${mapMarkup()}`
       : ""}
 
     <!-- §8.2's timeline, as content. On the beach it is painted on signposts

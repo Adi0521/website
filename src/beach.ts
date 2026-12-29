@@ -16,7 +16,7 @@ import { createContext, GLUnsupported } from "./gl/context";
 import { bindFullscreenTriangle, ShaderError } from "./gl/program";
 import { cameraBasis, groundHit, pixelRay, type CameraState } from "./gl/camera";
 import { pickTier, TIERS, type Tier } from "./gl/quality";
-import { BeachRenderer, type AvatarProp, type CursorState } from "./gl/renderer";
+import { BeachRenderer, type BirdProp, type CursorState } from "./gl/renderer";
 import { SandField, type FootStamp } from "./sand/field";
 import { planCatchUp, MAX_DT } from "./sand/catchup";
 import { DOMAIN, DEFAULT_SAND, DebugView, type SandConfig } from "./sand/params";
@@ -172,7 +172,7 @@ export class Beach {
   private tap: { id: number; x: number; y: number } | null = null;
 
   /** The avatar test (about/walker.ts): what to draw, and its pressing foot. */
-  avatarProp: (() => AvatarProp | null) | null = null;
+  avatarProp: (() => BirdProp | null) | null = null;
   footStamp: (() => FootStamp | null) | null = null;
   /** A short press on the sand that was not a drag, in world XZ. */
   onTap: ((x: number, z: number) => void) | null = null;

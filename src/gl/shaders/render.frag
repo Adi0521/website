@@ -40,7 +40,7 @@ float fbm2(vec2 p){
 // after the noise helpers: the name's crumble and texture are built from them
 #include "common/text.glsl";
 #include "common/sign.glsl";
-#include "common/avatar.glsl";
+#include "common/bird.glsl";
 
 // the interactive patch travels with the camera, so its uv is relative to
 // uOrigin. the baked layer does not travel — it is locked to the world and
@@ -96,6 +96,8 @@ void main(){
   vec3 rd = normalize(pix.x*uUu + pix.y*uVv + uFov*uWw);
   vec3 L  = normalize(vec3(cos(uSunAz)*cos(uSunEl), sin(uSunEl), sin(uSunAz)*cos(uSunEl)));
 
+  birdSetup();
+
   // ---- march sand and sea together -------------------------------------
   float t = 0.02, tHit = -1.0, tPrev = t;
   float descent = max(-rd.y, 0.0);
@@ -132,26 +134,32 @@ void main(){
   // Whichever stands nearer wins: the name's march is cut off at the sign.
   bool gotTex = textSolid(ro, rd, gotSign ? tSign : (tHit > 0.0 ? tHit : 1.0e9), tTex, nTex);
 
-  float tAv = avatarHit(ro, rd);
   float tNear = gotTex ? tTex : (gotSign ? tSign : (tHit > 0.0 ? tHit : 1.0e9));
+  float tBird = birdHit(ro, rd, tNear);
 
-  if(tAv > 0.0 && tAv < tNear){
-    // ------------------------------------------------- the avatar --
+  if(tBird > 0.0){
+    // ------------------------------------------------- the bird --
     // Same sun, sky-fill, bounce and haze as everything else on the beach.
-    vec3 p = ro + rd*tAv;
-    vec3 N = avatarNormal(p);
+    vec3 p = ro + rd*tBird;
+    vec3 q = birdLocal(p);
+    birdMap(q);
+    float mat = gBMat;
+    vec3 N = birdNormal(p);
     float sh = sunShadow(p.xz, p.y, L);
     sh = min(sh, 1.0 - signShadow(p, L));
     sh = min(sh, 1.0 - textShadow(p, L));
-    vec3 albedo = vec3(0.17,0.29,0.36);
-    vec3 direct  = SUN_RIM*max(dot(N,L), 0.0)*sh*uExposure/max(sin(uSunEl), 0.10);
-    vec3 ambient = SAND_SHADOW*(0.40 + 0.60*max(N.y,0.0))*uSky;
-    vec3 bounce  = SAND_LIT*uSky*0.30*(0.35 + 0.65*max(-N.y,0.0));
+    sh = min(sh, 1.0 - birdShadow(p + N*0.006, L));
+    vec3 albedo = birdAlbedo(q, mat);
+    vec3 direct  = SUN_RIM*max(dot(N,L), 0.0)*sh*uExposure/max(sin(uSunEl), 0.10)*0.62;
+    vec3 ambient = SAND_SHADOW*(0.45 + 0.55*max(N.y,0.0))*uSky*1.25;
+    vec3 bounce  = SAND_LIT*uSky*0.42*(0.35 + 0.65*max(-N.y,0.0));
     col = albedo*(direct + ambient + bounce);
     vec3 Vv = normalize(ro - p);
+    float nh = max(dot(N, normalize(L + Vv)), 0.0);
     col += SUN_RIM*pow(1.0 - max(dot(N,Vv), 0.0), 3.0)*0.10*sh;
+    if(mat == BIRD_EYE) col += vec3(0.9)*pow(max(dot(reflect(-Vv,N), normalize(vec3(-0.3,0.8,0.5))), 0.0), 24.0);
     if(uView == 2) col = N*0.5 + 0.5;
-    if(uView == 0) col = mix(col, skyCol(rd, L), 1.0 - exp(-tAv*uFog));
+    if(uView == 0) col = mix(col, skyCol(rd, L), 1.0 - exp(-tBird*uFog));
   } else if(gotTex){
     // ------------------------------------------------- the name in sand --
     // Rocky sand: the beach's own albedo, grain and sky-fill, so the structure
@@ -206,8 +214,8 @@ void main(){
     float sh = sunShadow(p.xz, p.y, L);
     sh = min(sh, 1.0 - (L.y > 0.02 ? signShadowOne(signIdx, p + N*0.004, L) : 0.0));
     sh = min(sh, 1.0 - textShadow(p, L));
-    // Not on a scroll: the avatar stands right beside the page being read.
-    if(signPart < 1.5) sh = min(sh, 1.0 - avatarShadow(p, L));
+    // Not on a scroll: the bird stands right beside the page being read.
+    if(signPart < 1.5) sh = min(sh, 1.0 - birdShadow(p, L));
     vec3 direct  = SUN_RIM*ndl*sh*uExposure/max(sin(uSunEl), 0.10);
     vec3 ambient = SAND_SHADOW*(0.40 + 0.60*max(N.y,0.0))*uSky;
     vec3 bounce  = SAND_LIT*uSky*0.28*(0.35 + 0.65*max(-N.y,0.0));
@@ -245,7 +253,7 @@ void main(){
       col = mix(body, skyCol(reflect(-V, WN), L), fres*0.38);
 
       // the name's shadow on the water: dims the body and kills the glint
-      float tsh = max(textShadow(p, L), avatarShadow(p, L));
+      float tsh = max(textShadow(p, L), birdShadow(p, L));
       col *= 1.0 - tsh*0.38;
 
       vec3 Hw = normalize(L + V);
@@ -299,7 +307,7 @@ void main(){
       float sh = sunShadow(p.xz, p.y, L);
       sh = min(sh, 1.0 - textShadow(p, L));
       sh = min(sh, 1.0 - signShadow(p, L));
-      sh = min(sh, 1.0 - avatarShadow(p, L));
+      sh = min(sh, 1.0 - birdShadow(p, L));
 
       float wide = heightAt(p.xz + vec2( 7.0*ew,0.0))
                  + heightAt(p.xz + vec2(-7.0*ew,0.0))
@@ -310,7 +318,7 @@ void main(){
       // leans far enough to sit over the sand at all.
       ao *= 1.0 - textAO(p)*0.42;
       ao *= 1.0 - signFoot(p)*0.45;
-      ao *= 1.0 - avatarFoot(p)*0.45;
+      ao *= 1.0 - birdFoot(p)*0.55;
 
       float grain = texture(uStatic, s2uv(p.xz)).g;
       vec3 albedo = SAND_LIT*(0.93 + 0.14*grain);

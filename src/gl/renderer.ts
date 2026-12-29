@@ -33,11 +33,16 @@ export interface CursorState {
   radius: number;
 }
 
-/** The avatar: a capsule between two cap centres (common/avatar.glsl). */
-export interface AvatarProp {
-  base: [number, number, number];
-  top: [number, number, number];
-  radius: number;
+/** The avatar's pose, as common/bird.glsl reads it. Feet, knees and scarf are
+ *  in bird space: side, up, forward. */
+export interface BirdProp {
+  pos: [number, number, number];
+  dir: [number, number];
+  /** Pitch, head yaw, wings open, flap angle. */
+  pose: [number, number, number, number];
+  feet: number[];
+  knees: number[];
+  scarf: [number, number, number, number];
 }
 
 export class BeachRenderer {
@@ -91,7 +96,7 @@ export class BeachRenderer {
     focus = 0,
     text: TextProp | null = null,
     signs: SignSet | null = null,
-    avatar: AvatarProp | null = null,
+    bird: BirdProp | null = null,
   ): void {
     if (!field.ready) return;
     const gl = this.gl;
@@ -198,10 +203,14 @@ export class BeachRenderer {
       this.prog.fv("uSignHot", flat((s) => [s.hot], 1));
     }
 
-    this.prog.f("uAvOn", avatar ? 1 : 0);
-    if (avatar) {
-      this.prog.f4("uAvA", avatar.base[0], avatar.base[1], avatar.base[2], avatar.radius);
-      this.prog.f3("uAvB", avatar.top[0], avatar.top[1], avatar.top[2]);
+    this.prog.f("uBOn", bird ? 1 : 0);
+    if (bird) {
+      this.prog.f3("uBPos", ...bird.pos);
+      this.prog.f2("uBDir", ...bird.dir);
+      this.prog.f4("uBPose", ...bird.pose);
+      this.prog.f3v("uBFoot", new Float32Array(bird.feet));
+      this.prog.f3v("uBKnee", new Float32Array(bird.knees));
+      this.prog.f4("uBScarf", ...bird.scarf);
     }
 
     drawFullscreen(gl);

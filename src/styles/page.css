@@ -165,20 +165,122 @@
   color: var(--foam);
 }
 :root[data-scene="off"] .walk-ui { display: none; }
-.hint, .jumps { background: color-mix(in srgb, var(--ink) 72%, transparent); border-radius: 3px; }
+.hint, .map-open { background: color-mix(in srgb, var(--ink) 72%, transparent); border-radius: 3px; }
 .hint { margin: 0; padding: 0.45rem 0.9rem; font-size: 0.95rem; }
 .hint:empty { visibility: hidden; }
-.jumps { display: flex; pointer-events: auto; }
-.jumps button {
-  padding: 0.8rem 0.9rem; border: 0; background: none; color: inherit; cursor: pointer;
-  font: 0.68rem var(--mono); text-transform: uppercase; letter-spacing: 0.12em;
+.map-open {
+  pointer-events: auto; cursor: pointer; border: 0; color: inherit;
+  padding: 0.8rem 1.6rem;
+  font: 0.75rem var(--mono); text-transform: uppercase; letter-spacing: 0.18em;
 }
-.jumps button:hover { color: var(--sun-rim); }
+.map-open:hover { color: var(--sun-rim); }
+
 /* Below the avatar, which stands where the line would otherwise be. */
 @media (max-width: 640px) {
   :root[data-walk="avatar"]:not([data-scene="off"]) .lede { position: fixed; top: 62vh; }
 }
-@media (max-width: 640px) { .jumps button { padding: 0.8rem 0.55rem; letter-spacing: 0.06em; } }
+/* A phone has no M key and less beach in view, so the button is bigger. */
+@media (max-width: 640px) { .map-open { padding: 1rem 0; width: min(20rem, 88vw); font-size: 0.85rem; } }
+
+/* The map (src/about/map.ts). Inks and paper are the scrolls' own. */
+.map {
+  --map-ink: #6b3f16;
+  pointer-events: auto;
+  padding: 0; border: 0; background: none; overflow: visible;
+  max-width: none; max-height: none;
+  color: var(--map-ink);
+}
+.map::backdrop { background: color-mix(in srgb, var(--ink) 60%, transparent); }
+.map[open] { animation: plate-rise 260ms cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+/* The aspect ratio is map.ts's VIEW window. */
+.map-sheet {
+  position: relative;
+  container-type: inline-size;
+  aspect-ratio: 1660 / 991;
+  width: min(1120px, 94vw, calc(88vh * 1660 / 991));
+  filter: drop-shadow(0 14px 30px color-mix(in srgb, var(--ink) 55%, transparent));
+}
+/* The sheet, and the bird on it. */
+.map svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.map-tall { display: none; }
+.map-sand { fill: #f0e4c4; }
+.map-sea { fill: #a9ccc9; }
+.map-sheet > svg path:not(.map-sea) { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.map-crest { stroke: #5f9aa3; stroke-width: 3; }
+.map-foam { stroke: var(--foam); stroke-width: 9; }
+.map-foam.faint { stroke: #d9c698; stroke-width: 3; }
+.map-ripple { stroke: #dcc99c; stroke-width: 3; }
+.map-route { stroke: var(--map-ink); stroke-width: 5; stroke-dasharray: 1 15; opacity: 0.75; }
+.map-sheet > svg text { font: 78px "CaveatBrush", cursive; fill: #2f6470; paint-order: stroke; stroke: #a9ccc9; stroke-width: 22; }
+
+.map ol { list-style: none; margin: 0; padding: 0; }
+.pin, .you {
+  position: absolute; margin: 0;
+  left: calc(var(--x) * 100%); top: calc(var(--z) * 100%);
+  transform: translate(-50%, -50%);
+}
+.pin {
+  width: 2.6rem; height: 2.6rem; padding: 0; border: 0; background: none;
+  color: inherit; cursor: pointer; font-family: "CaveatBrush", cursive;
+}
+/* The mark: a little signpost, a dot for the start and each milestone. */
+.pin::before {
+  content: ""; position: absolute; left: 50%; top: 50%;
+  width: 1.25rem; height: 1.15rem; transform: translate(-50%, -50%);
+  background: currentColor;
+  clip-path: polygon(0 4%, 97% 0, 100% 56%, 57% 58%, 57% 100%, 43% 100%, 43% 58%, 3% 62%);
+}
+.pin.step::before, .pin[data-place="-1"]::before {
+  width: 0.65rem; height: 0.65rem; clip-path: none; border-radius: 50%;
+}
+/* Lettering slants up and away from the pin: neighbours are close together
+   along the beach, and level names would run into each other and the path. */
+.pin span {
+  position: absolute; left: 62%; bottom: 68%;
+  transform: rotate(-32deg); transform-origin: 0 100%;
+  white-space: nowrap; line-height: 1; font-size: 1.15rem;
+}
+.pin.place span { font-size: 1.6rem; }
+.pin:hover, .pin:focus-visible { color: #1c5563; z-index: 1; }
+.pin:hover span { text-decoration: underline; text-underline-offset: 0.15em; }
+
+.you { pointer-events: none; }
+.map .you svg {
+  inset: auto; left: 0; top: 0; width: 2.1rem; height: 2.1rem; transform: translate(-50%, -50%);
+}
+.you span {
+  position: absolute; left: 0; top: 1.05rem; transform: translateX(-50%);
+  font: 0.62rem var(--mono); text-transform: uppercase; letter-spacing: 0.1em;
+  color: var(--foam); background: #2f6470; padding: 0.15rem 0.35rem; border-radius: 2px;
+}
+.map-close {
+  position: absolute; right: 1.1rem; top: 1.1rem; padding: 0.7rem 0.9rem;
+  border: 0; border-radius: 3px; cursor: pointer;
+  background: color-mix(in srgb, var(--ink) 72%, transparent); color: var(--foam);
+  font: 0.7rem var(--mono); text-transform: uppercase; letter-spacing: 0.14em;
+}
+
+/* Tall screens: the sheet turned, sea down the left, labels beside the pins. */
+@media (max-aspect-ratio: 1/1) {
+  .map-sheet { aspect-ratio: 991 / 1660; width: min(94vw, calc(92vh * 991 / 1660)); }
+  .map-wide { display: none; }
+  .map-tall { display: block; }
+  .pin, .you { left: calc(var(--z) * 100%); top: calc(var(--x) * 100%); }
+  .pin { height: 2rem; }
+  /* Beside the pin and level, past where the avatar's marker stands: half a
+     world unit landward, which is 6% of the sheet. The milestones read from the other side. */
+  .pin span { left: calc(50% + 6cqw + 0.9rem); bottom: 50%; transform: translateY(50%); }
+  .pin.step span { left: auto; right: 78%; }
+  .you span { display: none; }
+  .map-close { right: auto; left: 1.1rem; top: auto; bottom: 1.1rem; }
+}
+/* A phone on its side: the same sheet, smaller lettering. */
+@media (max-height: 480px) and (min-aspect-ratio: 1/1) {
+  .pin { width: 2rem; height: 2rem; }
+  .pin::before { scale: 0.75; }
+  .pin span { font-size: 0.8rem; }
+  .pin.place span { font-size: 1.05rem; }
+}
 
 /* Text over the live scene, so it needs the same lift the hero copy gets.
    Deliberately NOT pointer-events: auto — nothing here is interactive yet, and

@@ -46,10 +46,10 @@ export interface WalkSign {
 }
 
 /** Where the avatar starts, and the box it may walk in. The low edge of z is
- *  in the swash, so waves reach its feet; the high one keeps the camera on the
+ *  in the swash, so waves send it running; the high one keeps the camera on the
  *  sloped part of the beach (scroll.ts, endZ). */
 export const START = { x: 0, z: 2.5 };
-export const BOUNDS = { x0: -3.4, x1: 11.8, z0: 1.45, z1: 7 };
+export const BOUNDS = { x0: -3.4, x1: 11.8, z0: 1.0, z1: 7 };
 
 /** The timeline's curve: along the beach, bending up it. `i` may be fractional. */
 const trailAt = (i: number): { x: number; z: number } => ({

@@ -77,6 +77,13 @@ export const DEFAULT_TRAIL: TrailOptions = {
   softNew: 5,
   softOld: 12,
   pxPerUnit: 320,
+  // Beside the bird, full-size prints look like a giant's. Still a person's —
+  // the ones it is following — but smaller, and shallower to match, since the
+  // same depth in half the width is twice as steep.
+  ...(WALK && {
+    footLength: 0.15, footWidth: 0.062, stance: 0.075, stride: 0.23,
+    depth: 0.1, pxPerUnit: 440, softNew: 4, softOld: 8,
+  }),
 };
 
 export class FootprintTrail {

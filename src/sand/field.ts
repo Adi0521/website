@@ -28,6 +28,10 @@ import simSrc from "../gl/shaders/sim.frag";
 export interface FootStamp {
   x: number;
   z: number;
+  /** The way the toes point. */
+  hx: number;
+  hz: number;
+  /** Half width of a toe. */
   radius: number;
   depth: number;
 }
@@ -284,9 +288,11 @@ export class SandField {
     this.simProg.f4(
       "uFoot",
       at ? at[0] : 0.5, at ? at[1] : 0.5,
-      foot ? foot.radius / (2 * DOMAIN) : 1,
+      // A toe narrower than the grid would press nothing but noise.
+      foot ? Math.max(foot.radius / (2 * DOMAIN), 1.6 / this.height) : 1,
       at && foot ? foot.depth : 0,
     );
+    this.simProg.f2("uFootDir", foot?.hx ?? 0, foot?.hz ?? -1);
 
     this.simProg.f("uDX", this.domainX);
     this.simProg.f("uDZ", DOMAIN);

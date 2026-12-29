@@ -1,26 +1,25 @@
 /**
- * The avatar test (?walk=avatar): a plain capsule that walks the beach.
+ * Walking the beach as the bird (?walk=avatar): input, movement, camera.
  *
- * Deliberately not a character yet. The question this answers is whether
- * walking up to a sign and reading it feels good, which depends on speed,
- * camera and controls — a nicer model would only hide the answer.
+ * What its body does about it is bird.ts. Here is where it goes:
  *
  *   tap / click sand   walk there       (drag still draws; see Beach.onTap)
  *   tap a sign         walk up and open it (mount.ts)
  *   arrows / WASD      walk
  *   Enter              open the sign being stood at
  *   wheel              guided walk, one sign per flick
- *   [data-jump] links  short fade, then there
+ *   the map (M)        pick a place: it flies there, or walks if near (map.ts)
  *
  * The camera keeps ONE heading and moves slowly: a follow camera that swings
  * round behind the character is the usual cause of motion sickness, and the
  * signs only face one way.
  */
 
-import type { AvatarProp } from "../gl/renderer";
 import { DEFAULT_CAMERA, type Beach } from "../beach";
 import { DEFAULT_SCROLL } from "../scroll";
 import { beachHeight } from "../sand/params";
+import { Bird } from "./bird";
+import { BeachMap } from "./map";
 import { BOUNDS, START, WALK_SIGNS, readingSpot } from "./layout";
 
 /** World units per second. Long trips run, so none takes much over 3s. */
@@ -29,13 +28,11 @@ const RUN_SPEED = 2.6;
 const TRIP_SECONDS = 2.6;
 const ACCEL = 7;
 
-const HEIGHT = 0.28;
-const RADIUS = 0.055;
-/** How far the body sits into the sand, hiding the baked ripples under it. */
-const SINK = 0.02;
-
-const STRIDE = 0.13;
-const STANCE = 0.05;
+/** Seconds to take off and get clear, and to come down again. */
+const TAKEOFF = 0.75;
+const LANDING = 0.85;
+/** Dry sand it likes between itself and the water's edge. */
+const DRY = 0.16;
 
 /** Low for the opening (the view the name was composed in), higher once off. */
 const LOW = { elevation: DEFAULT_CAMERA.elevation, distance: DEFAULT_CAMERA.distance };
@@ -74,9 +71,10 @@ export class Walker {
   z = START.z;
   private vx = 0;
   private vz = 0;
-  /** Unit heading; toward the sea to begin with. */
-  private hx = 0;
-  private hz = -1;
+  /** Unit heading. To begin with, half toward the visitor and half toward the
+   *  first sign, so the opening view has its face. */
+  hx = 0.86;
+  hz = 0.51;
 
   private goal: { x: number; z: number; speed: number; arrive: (() => void) | null } | null = null;
   private stuck = 0;
@@ -86,9 +84,11 @@ export class Walker {
   private camZ = START.z - LOOK_AHEAD;
   private lift = 0;
 
-  private walked = 0;
-  private foot = 1;
-  private plant: { x: number; z: number; for: number } = { x: 0, z: 0, for: 0 };
+  private readonly bird = new Bird();
+  /** In the air between two places: which half, how long, which way. */
+  private flight: { up: boolean; t: number; to: number; dir: number } | null = null;
+  /** Where it was standing when a wave chased it off; it goes back after. */
+  private post: { x: number; z: number } | null = null;
 
   /** Where the guided walk is: an index into WALK_SIGNS, -1 at the start. */
   private stop = -1;
@@ -100,14 +100,17 @@ export class Walker {
   near = -1;
   private hasWalked = false;
   private hint: HTMLElement | null = null;
-  private jumping = false;
+  private map: BeachMap | null = null;
+  /** The map is open: the beach waits. */
+  private paused = false;
   private detach: (() => void) | null = null;
 
   constructor(private readonly beach: Beach, private readonly hooks: WalkerHooks) {
-    beach.avatarProp = () => this.prop();
-    beach.footStamp = () =>
-      this.plant.for > 0 ? { x: this.plant.x, z: this.plant.z, radius: 0.034, depth: 0.2 } : null;
+    beach.avatarProp = () => this.bird.prop;
+    beach.footStamp = () => this.bird.stamp;
     beach.walkControls = true;
+    this.bird.stand(this);
+    this.pose(0, 0);
     this.placeCamera();
   }
 
@@ -123,8 +126,18 @@ export class Walker {
     on<KeyboardEvent>(window, "keyup", (e) => this.keys.delete(e.code));
     on(window, "blur", () => this.keys.clear());
     on<WheelEvent>(window, "wheel", (e) => this.onWheel(e));
-    container.querySelectorAll<HTMLElement>("[data-jump]").forEach((el) => {
-      on(el, "click", () => this.jump(Number(el.dataset.jump)));
+    this.map = new BeachMap(container, {
+      position: () => ({ x: this.x, z: this.z }),
+      onToggle: (open) => {
+        this.paused = open;
+        // Only on the way in: the dialog reports closing a moment late, after
+        // a picked place may already have set the avatar walking.
+        if (!open) return;
+        this.goal = null;
+        this.keys.clear();
+        if (this.hooks.reading()) this.hooks.close();
+      },
+      go: (i) => this.travel(i),
     });
     this.beach.onTap = (x, z) => {
       if (!this.hooks.reading()) this.goTo(x, z);
@@ -135,11 +148,17 @@ export class Walker {
   unmount(): void {
     this.detach?.();
     this.detach = null;
+    this.map?.dispose();
+    this.map = null;
+    this.paused = false;
     this.beach.onTap = null;
     this.keys.clear();
     this.goal = null;
     this.vx = this.vz = 0;
     this.hint = null;
+    this.post = null;
+    if (this.flight) this.land(this.flight.to);
+    this.flight = null;
     this.beach.canvasOpacity = 1;
   }
 
@@ -150,6 +169,7 @@ export class Walker {
     const trip = Math.hypot(gx - this.x, gz - this.z);
     this.goal = { x: gx, z: gz, speed: clamp(trip / TRIP_SECONDS, WALK_SPEED, RUN_SPEED), arrive };
     this.stuck = 0;
+    this.post = null;
   }
 
   /** Walks up to sign `i`. */
@@ -161,39 +181,126 @@ export class Walker {
     this.goTo(p.x, p.z, arrive);
   }
 
-  /** The jump links: fade out, stand somewhere else, fade in. -1 = the start. */
-  private jump(i: number): void {
-    if (this.jumping) return;
-    if (this.hooks.reading()) this.hooks.close();
+  /** Goes to a place picked on the map: on foot if it is right here. */
+  private travel(i: number): void {
     const s = WALK_SIGNS[i];
     const to = s ? readingSpot(s) : START;
-    this.jumping = true;
+    if (Math.hypot(to.x - this.x, to.z - this.z) > 1.3) this.fly(i);
+    else if (s) this.goToSign(i);
+    else {
+      this.stop = -1;
+      this.goTo(START.x, START.z);
+    }
+  }
+
+  /**
+   * To a far place: up and away, a fade while it is gone, and down again there.
+   * The camera cuts rather than chasing it — a fast sweep across the beach is
+   * the part that makes people queasy.
+   */
+  private fly(i: number): void {
+    if (this.flight) return;
+    if (this.hooks.reading()) this.hooks.close();
+    const s = WALK_SIGNS[i];
+    const dx = (s ? s.x : START.x) - this.x;
     this.goal = null;
-    this.beach.canvasOpacity = 0;
-    setTimeout(() => {
-      this.x = to.x;
-      this.z = to.z;
-      this.vx = this.vz = 0;
-      this.hx = 0;
-      this.hz = -1;
-      this.plant.for = 0;
-      this.stop = i;
-      this.camX = this.x;
-      this.camZ = this.z - LOOK_AHEAD;
-      this.lift = this.wantedLift();
-      this.hasWalked ||= i >= 0;
-      this.placeCamera();
+    this.post = null;
+    this.vx = this.vz = 0;
+    this.flight = { up: true, t: 0, to: i, dir: Math.sign(dx) || 1 };
+  }
+
+  /** Puts it, and the camera, at place `i`. */
+  private land(i: number): void {
+    const s = WALK_SIGNS[i];
+    const to = s ? readingSpot(s) : START;
+    this.x = to.x;
+    this.z = to.z;
+    this.stop = i;
+    this.camX = this.x;
+    this.camZ = this.z - LOOK_AHEAD;
+    this.lift = this.wantedLift();
+    this.hasWalked ||= i >= 0;
+    this.bird.stand(this);
+    this.placeCamera();
+  }
+
+  private stepFlight(dt: number): void {
+    const f = this.flight!;
+    f.t += dt;
+    // Faces the way it is going, and seaward a little so its back is not to us.
+    const l = Math.hypot(1, 0.35);
+    this.hx = f.dir / l;
+    this.hz = -0.35 / l;
+    if (f.up) {
+      const u = f.t / TAKEOFF;
+      if (u > 0.5) this.beach.canvasOpacity = 0;
+      const far = u * u * 1.5;
+      this.pose(dt, 0.95 * u * u, Math.min(1, u * 5), far);
+      if (u < 1 + 0.12 / TAKEOFF) return;
+      this.flight = { ...f, up: false, t: 0 };
+      this.land(f.to);
       this.beach.canvasOpacity = 1;
-      this.jumping = false;
-    }, 220);
+      this.pose(0, 0.8, 1, -1.1);
+      return;
+    }
+    const u = Math.min(1, f.t / LANDING);
+    const left = (1 - u) * (1 - u);
+    this.pose(dt, 0.8 * left, u < 0.82 ? 1 : Math.max(0, (1 - u) / 0.18), -1.1 * left);
+    if (u >= 1) {
+      this.flight = null;
+      this.bird.stand(this);
+    }
+  }
+
+  /** Hands the body its place: `ahead` is how far off its spot along its way. */
+  private pose(dt: number, alt: number, wing = 0, ahead = 0, moved = 0): void {
+    const water = this.beach.config.water;
+    this.bird.update({
+      x: this.x + this.hx * ahead,
+      z: this.z + this.hz * ahead,
+      hx: this.hx,
+      hz: this.hz,
+      speed: Math.hypot(this.vx, this.vz),
+      moved,
+      alt,
+      wing,
+      ground: (z) => beachHeight(z, water),
+    }, dt);
+  }
+
+  /** World z the water reaches at `x` right now: wave.glsl's waterY on dry
+   *  sand, where the swell has tapered to nothing, solved for the ramp. */
+  private waterEdge(x: number): number {
+    const { water } = this.beach.config;
+    const t = this.beach.elapsedSimulated;
+    const lat = (Math.sin(x * 0.8 + t * 0.23) + 0.55 * Math.sin(x * 1.93 - t * 0.17 + 2.1)) * 0.645;
+    const level = water.seaLevel + this.beach.waves.swashBody * water.surge * (1 + water.swashLateral * lat);
+    return water.shoreZ + level / water.slope;
+  }
+
+  /** Left standing at the water's edge, it runs from each wave and follows it
+   *  back down, which is what sanderlings do all day. */
+  private dodgeWaves(): void {
+    if (this.goal && !this.post) return;
+    const edge = this.waterEdge(this.x);
+    if (edge + DRY > this.z) {
+      const post = this.post ?? { x: this.x, z: this.z };
+      this.goTo(this.x + this.hx * 0.05, edge + DRY + 0.4);
+      this.goal!.speed = 1.7;
+      this.post = post;
+    } else if (this.post && !this.goal && edge + DRY + 0.12 < this.post.z) {
+      const { x, z } = this.post;
+      this.goTo(x, z);
+    }
   }
 
   private onKey(e: KeyboardEvent): void {
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (this.paused || e.metaKey || e.ctrlKey || e.altKey) return;
     if (KEYS[e.code]) {
       e.preventDefault();
       if (this.hooks.reading()) this.hooks.close();
       this.goal = null;
+      this.post = null;
       this.keys.add(e.code);
       return;
     }
@@ -210,7 +317,7 @@ export class Walker {
    * or a full step's time has passed.
    */
   private onWheel(e: WheelEvent): void {
-    if (e.ctrlKey) return; // pinch zoom
+    if (this.paused || e.ctrlKey) return; // ctrl: pinch zoom
     const now = performance.now();
     const quiet = now - this.wheelLast > 160;
     this.wheelLast = now;
@@ -230,7 +337,14 @@ export class Walker {
 
   update(dt: number): void {
     if (!this.detach) return;
-    const held = this.hooks.reading() || this.jumping;
+    if (this.flight) {
+      this.stepFlight(dt);
+      this.near = -1;
+      this.updateHint();
+      return;
+    }
+    const held = this.hooks.reading() || this.paused;
+    if (!held && !this.keys.size) this.dodgeWaves();
     let wx = 0;
     let wz = 0;
     let speed = WALK_SPEED;
@@ -280,7 +394,7 @@ export class Walker {
       this.hx /= l;
       this.hz /= l;
     }
-    this.step(moved, dt);
+    this.pose(dt, 0, 0, 0, moved);
 
     this.near = -1;
     let best = NEAR;
@@ -337,20 +451,6 @@ export class Walker {
     }
   }
 
-  /** Prints are placed by distance walked, so feet never slide. */
-  private step(moved: number, dt: number): void {
-    this.walked += moved;
-    this.plant.for -= dt;
-    if (this.walked < STRIDE) return;
-    this.walked %= STRIDE;
-    this.foot = -this.foot;
-    this.plant = {
-      x: this.x - this.hz * STANCE * this.foot,
-      z: this.z + this.hx * STANCE * this.foot,
-      for: 0.14,
-    };
-  }
-
   private updateHint(): void {
     if (!this.hasWalked && Math.hypot(this.x - START.x, this.z - START.z) > 0.5) this.hasWalked = true;
     document.documentElement.toggleAttribute("data-walked", this.lift > 0.25);
@@ -358,23 +458,11 @@ export class Walker {
     const s = WALK_SIGNS[this.near];
     const text = this.hooks.reading()
       ? "Tap anywhere to close"
-      : s && this.hasWalked && !this.goal && (s.href || s.milestone !== undefined)
+      : s && this.hasWalked && !this.goal && !this.flight && (s.href || s.milestone !== undefined)
         ? "Tap the sign to open it"
         : this.hasWalked
           ? ""
           : "Tap the sand to walk. Drag to draw.";
     if (this.hint.textContent !== text) this.hint.textContent = text;
-  }
-
-  private prop(): AvatarProp {
-    const y = beachHeight(this.z, this.beach.config.water) - SINK;
-    const speed = Math.hypot(this.vx, this.vz);
-    const bob = Math.abs(Math.sin((this.walked / STRIDE) * Math.PI)) * 0.014 * Math.min(1, speed);
-    const lean = 0.035 * speed;
-    return {
-      base: [this.x, y + RADIUS + bob, this.z],
-      top: [this.x + this.hx * lean, y + HEIGHT - RADIUS + bob, this.z + this.hz * lean],
-      radius: RADIUS,
-    };
   }
 }
