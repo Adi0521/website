@@ -30,6 +30,7 @@
 
 import type { MaskStamp } from "../sand/mask";
 import type { Milestone } from "./milestones";
+import { WALK, printCentre, printHeading } from "./layout";
 
 export interface TrailOptions {
   /** World x the trail runs along. Right of centre, clear of the text column. */
@@ -82,6 +83,8 @@ export class FootprintTrail {
   private tex: WebGLTexture | null = null;
   private centre: [number, number] = [0, 0];
   private half: [number, number] = [1, 1];
+  /** Press-deeper per milestone, 0..1, eased by the caller (mount.ts). */
+  readonly boost: number[] = new Array(8).fill(0);
 
   constructor(
     private readonly gl: WebGL2RenderingContext,
@@ -99,13 +102,18 @@ export class FootprintTrail {
   build(milestones: readonly Milestone[]): boolean {
     if (milestones.length === 0) return false;
     const o = this.opts;
-    const zs = milestones.map((m) => m.z);
+    const at = milestones.map((_, i) => printCentre(i, o.x));
+    const zs = at.map((p) => p.z);
     // Room round the outermost prints for the rim and the blur.
     const margin = o.footLength + o.stride / 2;
+    // Along the trail, and the narrower room needed across it.
+    const across = WALK ? margin : o.stance / 2 + o.footWidth + margin * 0.5;
+    const xs = at.map((p) => p.x);
     const z0 = Math.min(...zs) - margin;
     const z1 = Math.max(...zs) + margin;
-    const halfX = o.stance / 2 + o.footWidth + margin * 0.5;
-    this.centre = [o.x, (z0 + z1) / 2];
+    const x0 = Math.min(...xs) - across;
+    const halfX = (Math.max(...xs) + across - x0) / 2;
+    this.centre = [x0 + halfX, (z0 + z1) / 2];
     this.half = [halfX, (z1 - z0) / 2];
 
     const w = Math.ceil(2 * halfX * o.pxPerUnit);
@@ -119,26 +127,32 @@ export class FootprintTrail {
     g.fillRect(0, 0, w, h);
 
     const n = milestones.length;
-    milestones.forEach((m, i) => {
+    milestones.forEach((_, i) => {
       const age = n > 1 ? i / (n - 1) : 0; // 0 newest, 1 oldest
       const depth = 1 - (1 - o.oldestDepth) * age;
       const soft = o.softNew + (o.softOld - o.softNew) * age;
       // Canvas row 0 is the smaller-z edge of the rect (see the orientation
       // note in sand/mask.ts), which is toward the sea — so "up" on the canvas
       // is the way the toes point.
-      const cy = (m.z - z0) * o.pxPerUnit;
-      const cx = w / 2;
+      const cy = (at[i]!.z - z0) * o.pxPerUnit;
+      const cx = (at[i]!.x - x0) * o.pxPerUnit;
       const off = (o.stance / 2) * o.pxPerUnit;
       // RED is coverage, GREEN is depth as a fraction of it. Filled in one
       // colour so the blur spreads both channels identically and g/r stays
       // the print's depth right out into the rim.
-      g.fillStyle = `rgb(255, ${Math.round(255 * depth)}, 0)`;
+      // BLUE is the milestone's id, (i + 1)/8 of red, so the sim can press
+      // one print deeper on its own (MaskStamp.boost — the §8.2 hover).
+      g.fillStyle = `rgb(255, ${Math.round(255 * depth)}, ${Math.round((255 * (i + 1)) / 8)})`;
       g.filter = `blur(${soft}px)`;
       // Mid-stride: the left print, then the right one a stride ahead of it,
       // toward the sea, which is the way the toes point.
       const half = (o.stride / 2) * o.pxPerUnit;
-      this.foot(g, cx - off, cy + half, -o.splay, false);
-      this.foot(g, cx + off, cy - half, o.splay, true);
+      g.save();
+      g.translate(cx, cy);
+      g.rotate(printHeading(i));
+      this.foot(g, -off, half, -o.splay, false);
+      this.foot(g, off, -half, o.splay, true);
+      g.restore();
       g.filter = "none";
     });
 
@@ -219,6 +233,7 @@ export class FootprintTrail {
       pressure: 1,
       depth: this.opts.depth,
       rim: this.opts.rim,
+      boost: this.boost,
     };
   }
 

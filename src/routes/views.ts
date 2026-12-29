@@ -12,6 +12,7 @@
 import type { RouteDef } from "../router/router";
 import { MILESTONES } from "../about/milestones";
 import { PROJECTS, bySlug } from "./projects";
+import { WALK, WALK_SIGNS } from "../about/layout";
 
 const esc = (s: string): string =>
   s.replace(/[&<>"']/g, (c) =>
@@ -37,28 +38,47 @@ const home: RouteDef = {
     <section class="hero">
       <h1 data-carve>Adi Kewalram</h1>
       <p class="lede">
-        A beach at low sun. The sand is live — press into it and it remembers,
-        until the wind fills it back in or a wave takes it.
+        ${WALK
+          ? `CS and bioengineering at Illinois, building data platforms, neural
+             simulations and fast ML.`
+          : `A beach at low sun. The sand is live — press into it and it remembers,
+             until the wind fills it back in or a wave takes it.`}
       </p>
     </section>
 
-    <!-- §8.2's timeline, as content. The footprints in the sand are pressed by
-         src/about/trail.ts; the hover-to-press-deeper behaviour is not built
-         yet.
+    ${WALK
+      ? `<div class="walk-ui">
+          <p class="hint" data-hint role="status"></p>
+          <nav class="jumps" aria-label="Jump to a place on the beach">
+            <button type="button" data-jump="-1">Start</button>
+            ${WALK_SIGNS.map((s, i) =>
+              s.jump ? `<button type="button" data-jump="${i}">${esc(s.jump)}</button>` : "").join("")}
+          </nav>
+        </div>`
+      : ""}
 
-         Plain list items, NOT buttons. They were buttons while the sand
-         responded to focus; with nothing to activate, a <button> announces an
-         action to a screen reader that does not exist. §12 asks for real text
-         and a real reading order, and that is all this needs to be until there
-         is something to press. -->
+    <!-- §8.2's timeline, as content. On the beach it is painted on signposts
+         beside the footprints (src/about/sign.ts), and this list goes
+         transparent — but it stays the real content (§12), and it is the
+         keyboard's way through the timeline.
+
+         Each milestone is a BUTTON now, because there is something to do:
+         focusing one brings its sign into view and presses its prints deeper,
+         as hovering them does, and activating it unrolls its scroll
+         (src/about/mount.ts). The scroll's text is the button's description,
+         so a screen reader gets the whole story without the scene. -->
     <section id="timeline" aria-labelledby="timeline-h">
       <h2 id="timeline-h">Timeline</h2>
       <ol class="trail">
         ${MILESTONES.map(
-          (m) => `
+          (m, i) => `
           <li class="milestone">
-            <span class="util">${esc(m.label)}</span>
-            <span class="detail">${esc(m.detail)}</span>
+            <button type="button" class="milestone-btn" data-milestone="${i}"
+                    aria-describedby="story-${esc(m.id)}">
+              <span class="util">${esc(m.label)}</span>
+              <span class="detail">${esc(m.org)} — ${esc(m.detail)}</span>
+            </button>
+            <p class="story" id="story-${esc(m.id)}">${esc(m.story)}</p>
           </li>`,
         ).join("")}
       </ol>

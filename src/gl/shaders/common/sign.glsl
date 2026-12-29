@@ -28,6 +28,8 @@ uniform vec3  uSignPost[MAX_SIGNS];
 uniform vec4  uSignUV[MAX_SIGNS];
 /** Board width in atlas texels, for the mip level. */
 uniform float uSignPx[MAX_SIGNS];
+/** 0..1: this sign's footprints are hovered — the sun catches its paint. */
+uniform float uSignHot[MAX_SIGNS];
 
 // ── The scroll on each milestone sign ──────────────────────────────────────
 //
@@ -310,6 +312,10 @@ vec3 signAlbedo(int i, vec3 lp, vec3 nl, float part, float t, out float paint){
       float keep = smoothstep(0.30, 0.46, flake + 0.22*(1.0 - streak));
       paint = m*mix(0.55, 1.0, keep)*0.95;
       vec3 chalk = vec3(0.86,0.83,0.76)*(0.88 + 0.12*vn2(lp.xy*60.0));
+      // Hovered: the paint brightens toward warm white, as if the low sun has
+      // just caught it — the §8.2 "surface its label", on the sign itself.
+      chalk = mix(chalk, vec3(1.0,0.93,0.74), uSignHot[i]*0.85);
+      paint = min(1.0, paint*(1.0 + 0.25*uSignHot[i]));
       a = mix(a, chalk, paint);
 
       // Two nails into the post, near the top and bottom edges so they keep

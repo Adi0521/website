@@ -10,12 +10,19 @@ uniform sampler2D uPrev, uStatic;
 uniform sampler2D uMask;
 uniform vec4  uMaskRect;   // world centre xz, world half-extent xz
 uniform float uMaskPress, uMaskDepth, uMaskRim, uMaskDelay;
+// per-mark press-deeper, indexed by the mark id in the mask's blue channel
+// (see MaskStamp.boost) — the timeline's hovered footprint, §8.2.
+uniform float uMaskBoost[8];
 uniform vec2  uTexel, uA, uB;
 // clipmap: the interactive patch travels with the camera. uOrigin is its world
 // centre; uShift is how far the patch moved since the last step, in uv, so this
 // texel can find whatever sand used to be at its world position.
 uniform vec2  uOrigin, uShift;
 uniform float uAspect, uPressure, uRadius, uDepth, uRim;
+// the avatar's foot: a third footprint source in the same stamp, so walking,
+// drawing and the timeline trail can all press at once while erosion still runs
+// once. xy is field uv, z the radius (as uRadius), w the depth; 0 depth = off.
+uniform vec4  uFoot;
 uniform float uDt, uDecay, uSmooth, uReset;
 uniform float uSlump, uRepose, uInfill, uDelay, uBrushDelay;
 uniform float uDX, uDZ, uHtw, uWaveErase, uDryRate;
@@ -42,19 +49,30 @@ float xfer(float hC, float hN, float thr){
 // footprint trail's older prints (§8.2). green is filled in the same colour as
 // red and blurred with it, so g/r holds right out into the rim; a plain white
 // mask has g == r and keeps full depth.
-vec2 maskAt(vec2 wxz){
-  if(uMaskPress <= 0.0) return vec2(0.0);
+vec3 maskAt(vec2 wxz){
+  if(uMaskPress <= 0.0) return vec3(0.0);
   vec2 m = (wxz - uMaskRect.xy)/(2.0*uMaskRect.zw) + 0.5;
-  if(any(lessThan(m, vec2(0.0))) || any(greaterThan(m, vec2(1.0)))) return vec2(0.0);
+  if(any(lessThan(m, vec2(0.0))) || any(greaterThan(m, vec2(1.0)))) return vec3(0.0);
   // textureLod, not texture. the rect test above returns per texel, so this
   // fetch is inside NON-UNIFORM control flow, and an implicit-LOD fetch there
   // has undefined derivatives by spec. it happens to work because the mask has
   // no mipmaps and the lod is therefore always 0 — which is exactly the kind of
   // undefined-but-fine that holds until it meets an untested driver, and §11's
   // low-end tier is still unmeasured. stating the lod costs nothing.
-  vec2 rg = textureLod(uMask, m, 0.0).rg;
-  return vec2(rg.r, clamp(rg.g/max(rg.r, 1e-3), 0.0, 1.0));
+  vec3 rgb = textureLod(uMask, m, 0.0).rgb;
+  // blue/red = (id + 1)/8, so the id survives the blur the same way the depth
+  // fraction does; no blue is no id.
+  float id = rgb.b/max(rgb.r, 1e-3)*8.0 - 1.0;
+  float boost = 0.0;
+  if(rgb.r > 0.004 && id > -0.5){
+    int k = int(clamp(floor(id + 0.5), 0.0, 7.0));
+    for(int j=0;j<8;j++) if(j == k) boost = uMaskBoost[j];
+  }
+  return vec3(rgb.r, clamp(rgb.g/max(rgb.r, 1e-3), 0.0, 1.0), boost);
 }
+
+/** A boosted mark presses to this many times the stamp's depth. */
+const float MASK_BOOST_DEPTH = 2.0;
 void main(){
   // where this texel's world position sat in the previous field. the shift is
   // always a whole number of texels — the cpu snaps the origin to the texel
@@ -95,9 +113,10 @@ void main(){
   // outline, because pressed sand pushes up at the edge and not inside the
   // letter (§6.4). a hard-edged mask instead carves a cliff, and slumping
   // tears it straight back down into a ridge of noise.
-  vec2  mrg   = maskAt(wxz);
+  vec3  mrg   = maskAt(wxz);
   float mv    = mrg.x;
-  float mDepth = uMaskDepth*mrg.y;
+  // the hovered print sinks to a fresh, full depth whatever its age.
+  float mDepth = uMaskDepth*mix(mrg.y, MASK_BOOST_DEPTH, mrg.z);
 
   // The mask and the pointer must never fight over a texel. Re-pressing a
   // print every frame while the pointer reshapes the same sand pulled
@@ -115,7 +134,14 @@ void main(){
   float mCore = smoothstep(0.55, 0.88, mv);
   float mRing = smoothstep(0.06, 0.34, mv)*(1.0 - smoothstep(0.34, 0.62, mv));
 
-  float stampAmt = uPressure*(core + ring) + uMaskPress*(mCore + mRing);
+  // deliberately absent from `touch` above: walking over a timeline print must
+  // not release it for good the way digging into it does.
+  float fd = length(p - uFoot.xy*vec2(uAspect,1.0))/max(uFoot.z,1e-4);
+  float fOn = step(1e-5, uFoot.w);
+  float fCore = fOn*exp(-fd*fd*2.2);
+  float fRing = fOn*exp(-pow((fd-1.18)*3.0, 2.0));
+
+  float stampAmt = uPressure*(core + ring) + uMaskPress*(mCore + mRing) + fCore + fRing;
 
   // age resets under the brush, so the mark holds briefly before it fills
   age = min((age + uDt)*(1.0 - clamp(stampAmt*3.0, 0.0, 1.0)), 30.0);
@@ -193,11 +219,22 @@ void main(){
   // carved deep and a pointer hovering lightly over it must not average into
   // one depth. both are target-based mixes, so applying them in turn is still
   // idempotent under a held press.
+  //
+  // TWO-SIDED targets, not min/max: a hovered print sinks to its boosted
+  // depth and must come back UP when the hover ends — and nothing else will
+  // raise it, since the mask holds age at zero and so keeps infill off here.
+  // One-sided targets used to protect deeper pointer marks inside a print;
+  // a press now releases those texels from the mask instead (above).
   float km = clamp(uMaskPress*uDt*30.0, 0.0, 1.0);
-  h = mix(h, min(h, -mDepth*mCore),            km*mCore);
-  h = mix(h, max(h,  mDepth*uMaskRim*mRing),   km*mRing*(1.0-mCore));
+  h = mix(h, -mDepth*mCore,                    km*mCore);
+  h = mix(h,  mDepth*uMaskRim*mRing,           km*mRing*(1.0-mCore));
   // older, shallower marks also read as less freshly disturbed
-  dst = max(dst, min(1.0, uMaskPress*mrg.y*(mCore + mRing*0.7)));
+  dst = max(dst, min(1.0, uMaskPress*max(mrg.y, mrg.z)*(mCore + mRing*0.7)));
+
+  float kf = clamp(uDt*30.0, 0.0, 1.0);
+  h = mix(h, min(h, -uFoot.w*fCore),       kf*fCore);
+  h = mix(h, max(h,  uFoot.w*0.35*fRing),  kf*fRing*(1.0-fCore));
+  dst = max(dst, min(1.0, fCore + fRing*0.7));
 
   outC = vec4(clamp(h,-1.0,1.0), clamp(dst,0.0,1.0), clamp(wet,0.0,1.0), released ? -age - 1.0 : age);
 }

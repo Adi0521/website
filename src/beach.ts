@@ -16,8 +16,8 @@ import { createContext, GLUnsupported } from "./gl/context";
 import { bindFullscreenTriangle, ShaderError } from "./gl/program";
 import { cameraBasis, groundHit, pixelRay, type CameraState } from "./gl/camera";
 import { pickTier, TIERS, type Tier } from "./gl/quality";
-import { BeachRenderer, type CursorState } from "./gl/renderer";
-import { SandField } from "./sand/field";
+import { BeachRenderer, type AvatarProp, type CursorState } from "./gl/renderer";
+import { SandField, type FootStamp } from "./sand/field";
 import { planCatchUp, MAX_DT } from "./sand/catchup";
 import { DOMAIN, DEFAULT_SAND, DebugView, type SandConfig } from "./sand/params";
 import { WaveScheduler, DEFAULT_WAVES } from "./waves/scheduler";
@@ -167,6 +167,29 @@ export class Beach {
   private ptr: Pointer = {
     x: 0, z: 0, prevX: 0, prevZ: 0, inside: false, valid: false, down: false,
   };
+
+  /** A touch that landed on something clickable and has not lifted yet. */
+  private tap: { id: number; x: number; y: number } | null = null;
+
+  /** The avatar test (about/walker.ts): what to draw, and its pressing foot. */
+  avatarProp: (() => AvatarProp | null) | null = null;
+  footStamp: (() => FootStamp | null) | null = null;
+  /** A short press on the sand that was not a drag, in world XZ. */
+  onTap: ((x: number, z: number) => void) | null = null;
+  /**
+   * The camera moves without the pointer moving. The pointer is then re-aimed
+   * every frame, and a resting one stops pressing — or it would plough a furrow
+   * across the beach as the view slid under it.
+   */
+  walkControls = false;
+  private press: { id: number; x: number; y: number; at: number } | null = null;
+  private client = { x: 0, y: 0, movedAt: 0 };
+
+  /** Fades the scene out and in, for a cut between two places. */
+  set canvasOpacity(v: number) {
+    this.canvas.style.transition = "opacity 200ms ease";
+    this.canvas.style.opacity = String(v);
+  }
 
   /** Called each frame before the sim steps. The scroll camera hangs here. */
   onFrame: ((dt: number) => void) | null = null;
@@ -438,7 +461,7 @@ export class Beach {
     this.renderer.render(
       this.field, this.pushedCamera(), this.config, this.waves, this.time,
       this.cursor(), this.view, this.focus, this.textProp?.() ?? null,
-      this.signProp?.() ?? null,
+      this.signProp?.() ?? null, this.avatarProp?.() ?? null,
     );
   }
 
@@ -517,6 +540,7 @@ export class Beach {
     // visibly lag the scrollbar on exactly the machines that can least afford
     // it, while the sand kept its own correct pace.
     this.onFrame?.(elapsed);
+    if (this.walkControls && this.ptr.inside) this.aim(this.client.x, this.client.y);
 
     const dt = Math.min(elapsed, MAX_DT);
     // The patch follows the camera's look-at point, so the interactive zone
@@ -529,7 +553,8 @@ export class Beach {
     // the title going on eroding behind the text is the point, and re-pressing
     // it while someone reads would be the beach writing over the article.
     const mask = this.focus > NO_BRUSH_ABOVE ? null : (this.maskStamp?.() ?? null);
-    this.field.step(dt, this.brush(), this.waves, this.time, mask);
+    const foot = this.focus > NO_BRUSH_ABOVE ? null : (this.footStamp?.() ?? null);
+    this.field.step(dt, this.brush(), this.waves, this.time, mask, foot);
 
     this.ptr.prevX = this.ptr.x;
     this.ptr.prevZ = this.ptr.z;
@@ -550,7 +575,7 @@ export class Beach {
     this.renderer.render(
       this.field, this.pushedCamera(), this.config, this.waves, this.time,
       this.cursor(), this.view, this.focus, this.textProp?.() ?? null,
-      this.signProp?.() ?? null,
+      this.signProp?.() ?? null, this.avatarProp?.() ?? null,
     );
 
   };
@@ -562,6 +587,7 @@ export class Beach {
     // nothing new is written while there is text to read.
     if (this.focus > NO_BRUSH_ABOVE) return null;
     if (!p.inside || !p.valid) return null;
+    if (this.walkControls && !p.down && performance.now() - this.client.movedAt > 150) return null;
     const b = this.field.worldToField(p.x, p.z);
     if (!b) return null;
     // If the previous point has since left the patch, collapse the segment to a
@@ -604,7 +630,7 @@ export class Beach {
   // ── input ─────────────────────────────────────────────────────────────────
 
   /** Asks the picker about the pointer's ray. */
-  private pick(e: PointerEvent, click: boolean): boolean {
+  private pick(e: { clientX: number; clientY: number }, click: boolean): boolean {
     if (!this.picker) return false;
     const r = this.canvas.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) return false;
@@ -614,15 +640,21 @@ export class Beach {
   }
 
   private track(e: PointerEvent): void {
+    this.client = { x: e.clientX, y: e.clientY, movedAt: performance.now() };
+    this.aim(e.clientX, e.clientY);
+  }
+
+  /** Points at whatever is under a screen position now. */
+  private aim(clientX: number, clientY: number): void {
     const r = this.canvas.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) return;
-    const over = this.pick(e, false);
+    const over = this.pick({ clientX, clientY }, false);
     this.canvas.style.cursor = over ? "pointer" : "";
     const basis = cameraBasis(this.pushedCamera());
     const hit = groundHit(
       basis,
-      (e.clientX - r.left) / r.width,
-      1 - (e.clientY - r.top) / r.height, // shader convention: Y up
+      (clientX - r.left) / r.width,
+      1 - (clientY - r.top) / r.height, // shader convention: Y up
       r.width / r.height,
       this.config.water,
     );
@@ -643,14 +675,42 @@ export class Beach {
 
     c.addEventListener("pointermove", (e) => this.track(e), { passive: true });
     c.addEventListener("pointerdown", (e) => {
-      // A click on a scroll is the scroll's, not the sand's.
-      if (this.pick(e, true)) return;
+      // A click on a scroll is the scroll's, not the sand's. On touch it waits
+      // for the finger to lift: the same touch may be the start of a page
+      // scroll, and swiping past a sign must not open it.
+      // With the avatar it always waits, so a drag can start over a sign.
+      if (e.pointerType === "touch" || this.walkControls) {
+        if (this.pick(e, false)) {
+          this.tap = { id: e.pointerId, x: e.clientX, y: e.clientY };
+          return;
+        }
+      } else if (this.pick(e, true)) return;
       c.setPointerCapture(e.pointerId);
       this.ptr.down = true;
       this.track(e);
+      this.press = { id: e.pointerId, x: e.clientX, y: e.clientY, at: performance.now() };
     });
-    addEventListener("pointerup", () => {
+    addEventListener("pointerup", (e) => {
       this.ptr.down = false;
+      const t = this.tap;
+      this.tap = null;
+      if (t && t.id === e.pointerId && Math.hypot(e.clientX - t.x, e.clientY - t.y) < 10) {
+        this.pick(e, true);
+      }
+      const p = this.press;
+      this.press = null;
+      if (
+        this.onTap && p && p.id === e.pointerId && this.ptr.valid &&
+        performance.now() - p.at < 400 && Math.hypot(e.clientX - p.x, e.clientY - p.y) < 10
+      ) {
+        this.onTap(this.ptr.x, this.ptr.z);
+      }
+    });
+    // The browser took the touch over to scroll the page.
+    addEventListener("pointercancel", () => {
+      this.ptr.down = false;
+      this.tap = null;
+      this.press = null;
     });
     c.addEventListener("pointerleave", () => {
       this.ptr.inside = false;

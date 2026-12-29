@@ -33,6 +33,13 @@ export interface CursorState {
   radius: number;
 }
 
+/** The avatar: a capsule between two cap centres (common/avatar.glsl). */
+export interface AvatarProp {
+  base: [number, number, number];
+  top: [number, number, number];
+  radius: number;
+}
+
 export class BeachRenderer {
   private readonly prog: Program;
   private readonly composite: Program;
@@ -84,6 +91,7 @@ export class BeachRenderer {
     focus = 0,
     text: TextProp | null = null,
     signs: SignSet | null = null,
+    avatar: AvatarProp | null = null,
   ): void {
     if (!field.ready) return;
     const gl = this.gl;
@@ -187,6 +195,13 @@ export class BeachRenderer {
       // Eased in shape as well as in time: slow off the roll, slow to stop.
       this.prog.fv("uScrollOpen", flat((s) => [s.open * s.open * (3 - 2 * s.open)], 1));
       this.prog.f4v("uScrollUV", flat((s) => s.scrollUV, 4));
+      this.prog.fv("uSignHot", flat((s) => [s.hot], 1));
+    }
+
+    this.prog.f("uAvOn", avatar ? 1 : 0);
+    if (avatar) {
+      this.prog.f4("uAvA", avatar.base[0], avatar.base[1], avatar.base[2], avatar.radius);
+      this.prog.f3("uAvB", avatar.top[0], avatar.top[1], avatar.top[2]);
     }
 
     drawFullscreen(gl);

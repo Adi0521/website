@@ -1,5 +1,6 @@
 import { AboutStations } from "./about/mount";
 import { Beach } from "./beach";
+import { WALK } from "./about/layout";
 import { GLUnsupported } from "./gl/context";
 import { ShaderError } from "./gl/program";
 import { ScrollCamera } from "./scroll";
@@ -34,12 +35,13 @@ function boot(): void {
       beach = new Beach({ canvas, onUnavailable: fallback });
       // PRD §12: reduced motion means no camera motion either, so the scroll
       // driver is not wired at all rather than wired and suppressed.
-      scroll = beach.reducedMotion ? null : new ScrollCamera(beach);
+      // The avatar owns the camera in the walking layout (about/walker.ts).
+      scroll = beach.reducedMotion || WALK ? null : new ScrollCamera(beach);
       // Wired even under reduced motion, unlike the scroll camera. The name is
       // a static structure standing in the sand — nothing about it moves — so
       // suppressing it would remove content rather than motion, and §12 asks
       // for a static beach, not an emptier one.
-      about = new AboutStations(beach);
+      about = new AboutStations(beach, (href) => router.navigate(href));
       const stations = about;
       beach.onFrame = (dt) => {
         scroll?.update(dt);

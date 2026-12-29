@@ -24,6 +24,14 @@ import vertSrc from "../gl/shaders/fullscreen.vert";
 import bakeSrc from "../gl/shaders/bake.frag";
 import simSrc from "../gl/shaders/sim.frag";
 
+/** One foot pressing, in world units (depth in field units, like a brush's). */
+export interface FootStamp {
+  x: number;
+  z: number;
+  radius: number;
+  depth: number;
+}
+
 export class SandField {
   private readonly bakeProg: Program;
   private readonly simProg: Program;
@@ -194,6 +202,7 @@ export class SandField {
     waves: WaveScheduler,
     time: number,
     mask: MaskStamp | null = null,
+    foot: FootStamp | null = null,
   ): void {
     if (!this.front || !this.back) return;
     const gl = this.gl;
@@ -257,6 +266,9 @@ export class SandField {
     this.simProg.f("uMaskDepth", mask ? mask.depth : 0);
     this.simProg.f("uMaskRim", mask ? mask.rim : 0);
     this.simProg.f("uMaskDelay", mask?.fillDelay ?? transport.delay);
+    const boost = new Float32Array(8);
+    mask?.boost?.slice(0, 8).forEach((v, i) => (boost[i] = v));
+    this.simProg.fv("uMaskBoost", boost);
     this.simProg.f4(
       "uMaskRect",
       mask ? mask.center[0] : 0,
@@ -265,6 +277,15 @@ export class SandField {
       // rect would put every texel inside the mask at once.
       mask ? Math.max(mask.half[0], 1e-4) : 1,
       mask ? Math.max(mask.half[1], 1e-4) : 1,
+    );
+
+    // The avatar's foot (sim.frag). Off the patch it is simply off.
+    const at = foot && this.worldToField(foot.x, foot.z);
+    this.simProg.f4(
+      "uFoot",
+      at ? at[0] : 0.5, at ? at[1] : 0.5,
+      foot ? foot.radius / (2 * DOMAIN) : 1,
+      at && foot ? foot.depth : 0,
     );
 
     this.simProg.f("uDX", this.domainX);

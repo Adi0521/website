@@ -147,6 +147,39 @@
 .trail li { min-height: 170vh; display: flex; flex-direction: column;
             justify-content: center; align-items: flex-start; }
 
+/* The avatar test (?walk=avatar, src/about/walker.ts). The beach fills the
+   window and there is nothing to scroll, so the timeline list stops taking up
+   length; it stays in the document for screen readers and the keyboard. */
+:root[data-walk="avatar"][data-mode="full"]:not([data-scene="off"]) { overflow: hidden; }
+:root[data-walk="avatar"][data-mode="full"]:not([data-scene="off"]) #scene { touch-action: pinch-zoom; }
+:root[data-walk="avatar"]:not([data-scene="off"]) #timeline {
+  position: absolute; top: 0; height: 1px; overflow: hidden;
+}
+:root[data-walk="avatar"] .lede { transition: opacity 400ms ease; }
+:root[data-walk="avatar"][data-walked] .lede { opacity: 0; }
+
+.walk-ui {
+  position: fixed;
+  inset: auto 0 max(1.25rem, env(safe-area-inset-bottom)) 0;
+  display: flex; flex-direction: column; align-items: center; gap: 0.75rem;
+  color: var(--foam);
+}
+:root[data-scene="off"] .walk-ui { display: none; }
+.hint, .jumps { background: color-mix(in srgb, var(--ink) 72%, transparent); border-radius: 3px; }
+.hint { margin: 0; padding: 0.45rem 0.9rem; font-size: 0.95rem; }
+.hint:empty { visibility: hidden; }
+.jumps { display: flex; pointer-events: auto; }
+.jumps button {
+  padding: 0.8rem 0.9rem; border: 0; background: none; color: inherit; cursor: pointer;
+  font: 0.68rem var(--mono); text-transform: uppercase; letter-spacing: 0.12em;
+}
+.jumps button:hover { color: var(--sun-rim); }
+/* Below the avatar, which stands where the line would otherwise be. */
+@media (max-width: 640px) {
+  :root[data-walk="avatar"]:not([data-scene="off"]) .lede { position: fixed; top: 62vh; }
+}
+@media (max-width: 640px) { .jumps button { padding: 0.8rem 0.55rem; letter-spacing: 0.06em; } }
+
 /* Text over the live scene, so it needs the same lift the hero copy gets.
    Deliberately NOT pointer-events: auto — nothing here is interactive yet, and
    a block this tall taking the pointer would sit between the visitor and the
@@ -160,6 +193,23 @@
 }
 
 .milestone .util { display: block; opacity: 0.8; margin-bottom: 0.35rem; }
+
+/* A button for the keyboard (src/about/mount.ts), dressed as the text it
+   always was. It inherits #timeline's pointer-events: none, so the mouse goes
+   to the sand and the prints, which do the same job. */
+.milestone-btn {
+  display: block;
+  width: 100%;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-shadow: inherit;
+}
+.milestone .story { margin: 0.5rem 0 0; opacity: 0.85; font-size: 0.95rem; }
 .milestone .detail { display: block; font-size: 1.05rem; }
 
 :root[data-scene="off"] .milestone { color: var(--ink); text-shadow: none; }

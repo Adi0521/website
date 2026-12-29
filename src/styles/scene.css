@@ -1,8 +1,10 @@
 /* The canvas is the background for the whole session — one element, one
    context, never re-created on navigation. Everything else stacks over it. */
 
-html, body { height: 100%; }
-body { margin: 0; background: var(--ink); color: var(--sand-lit); }
+/* min-height, not height: the sticky nav lives inside <body>, and sticks only
+   for as long as its parent lasts. A body fixed at one screen tall let the nav
+   scroll away after the first screenful. */
+body { min-height: 100vh; margin: 0; background: var(--ink); color: var(--sand-lit); }
 
 #scene {
   position: fixed;

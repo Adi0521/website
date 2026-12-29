@@ -20,8 +20,10 @@
 import { DEFAULT_CAMERA } from "../beach";
 import type { Milestone } from "./milestones";
 import { DEFAULT_TRAIL } from "./trail";
+import { WALK, WALK_SIGNS } from "./layout";
 
-/** Must match MAX_SIGNS in common/sign.glsl. */
+/** Must match MAX_SIGNS in common/sign.glsl. The shader's limit, not the
+ *  beach's: `near` hands it whichever signs are closest. */
 export const MAX_SIGNS = 8;
 
 /** The brush-lettering face for everything but the hand-drawn "Timeline". */
@@ -52,6 +54,12 @@ export interface SignProp {
   /** 0 rolled .. 1 unrolled, eased toward `scrollTarget` every frame. */
   open: number;
   scrollTarget: number;
+  /** 0..1: its milestone's prints are hovered (or keyboard-focused). */
+  hot: number;
+  /** Where clicking the board goes (walking layout only). */
+  href?: string;
+  /** Milestone this sign belongs to, or -1. */
+  milestone: number;
 }
 
 export interface SignSet {
@@ -129,6 +137,8 @@ interface Placed {
   paint: Paint;
   /** Which local side the scroll hangs on, and what is written on it. */
   scroll?: { side: number; paint: Paint };
+  href?: string;
+  milestone?: number;
 }
 
 export class SignPosts {
@@ -167,7 +177,7 @@ export class SignPosts {
     // as the scroll ends, and a right-hand sign that close is cut off.
     const count = Math.min(milestones.length, MAX_SIGNS - 1);
     const sideOf = (i: number) => ((count - 1 - i) % 2 === 0 ? -1 : 1);
-    const placed: Placed[] = [
+    const placed: Placed[] = WALK ? walkPlaced(milestones) : [
       {
         // Square across the trail where it begins: the prints start just
         // past it (trail.ts keeps its mask clear of z < ~5).
@@ -180,13 +190,14 @@ export class SignPosts {
         },
       },
     ];
-    milestones.slice(0, MAX_SIGNS - 1).forEach((m, i) => {
+    if (!WALK) milestones.slice(0, MAX_SIGNS - 1).forEach((m, i) => {
       // Alternating sides of the trail, starting opposite the Timeline sign,
       // each turned a little toward the prints it stands beside. The order
       // puts the LAST sign on the left: the camera's arc swings the view right
       // as the scroll ends, and a right-hand sign that close is cut off.
       const side = sideOf(i);
       placed.push({
+        milestone: i,
         x: DEFAULT_TRAIL.x + side * MILESTONE_SIGN.offset,
         z: m.z,
         shape: MILESTONE_SIGN,
@@ -322,6 +333,9 @@ export class SignPosts {
       scrollUV: [0, 0, 0, 0],
       open: 0,
       scrollTarget: 0,
+      hot: 0,
+      href: p.href,
+      milestone: p.milestone ?? -1,
     };
   }
 
@@ -361,6 +375,58 @@ export class SignPosts {
       }
     });
     return hit;
+  }
+
+  /** The nearest board under the ray, or -1. For boards that are clickable. */
+  pickBoard(ro: readonly number[], rd: readonly number[]): number {
+    let best = Infinity;
+    let hit = -1;
+    this.value?.signs.forEach((s, i) => {
+      const [bw, bh, bt, by] = s.board;
+      const t = rayBox(
+        toLocal(s, [ro[0]! - s.foot[0], ro[1]! - s.foot[1], ro[2]! - s.foot[2]]),
+        toLocal(s, rd),
+        [-bw, by - bh, -bt],
+        [bw, by + bh, bt],
+      );
+      if (t < best) {
+        best = t;
+        hit = i;
+      }
+    });
+    return hit;
+  }
+
+  /** Index of milestone `m`'s sign, or -1. */
+  signOf(m: number): number {
+    return this.value?.signs.findIndex((s) => s.milestone === m) ?? -1;
+  }
+
+  /** Which sign each shader slot is showing. */
+  private slots: number[] = [];
+
+  /**
+   * The signs to draw: all of them, or the MAX_SIGNS that matter most from
+   * (x, z). Sideways distance counts for more, since the frame is far deeper
+   * than it is wide. A sign keeps its slot for as long as it is drawn: the
+   * shader seeds each board's wear by slot, so reshuffling them would change
+   * the boards in front of you.
+   */
+  near(x: number, z: number): SignSet | null {
+    const v = this.value;
+    if (!v || v.signs.length <= MAX_SIGNS) return v;
+    const cost = (s: SignProp) => Math.hypot((s.foot[0] - x) * 1.6, s.foot[2] - z);
+    const want = v.signs
+      .map((s, i) => ({ i, c: cost(s) }))
+      .sort((a, b) => a.c - b.c)
+      .slice(0, MAX_SIGNS)
+      .map((s) => s.i);
+    const incoming = want.filter((i) => !this.slots.includes(i));
+    this.slots = Array.from({ length: MAX_SIGNS }, (_, k) => {
+      const held = this.slots[k];
+      return held !== undefined && want.includes(held) ? held : incoming.shift()!;
+    });
+    return { texture: v.texture, signs: this.slots.map((i) => v.signs[i]!) };
   }
 
   /** Sets where scroll `i` is heading: 1 unrolled, 0 rolled. */
@@ -415,6 +481,38 @@ export class SignPosts {
     this.tex = null;
     this.value = null;
   }
+}
+
+/** The walking layout's signs (layout.ts), in the shapes the default uses. */
+function walkPlaced(milestones: readonly Milestone[]): Placed[] {
+  return WALK_SIGNS.map((s, i): Placed => {
+    const word = s.lines[0]!;
+    const base = { x: s.x, z: s.z, href: s.href, milestone: s.milestone };
+    if (s.lines.length === 1) {
+      return {
+        ...base,
+        shape: TIMELINE_SIGN,
+        yaw: s.yaw,
+        paint: (g, w, h) => {
+          if (!paintWord(g, word, w, h)) paintLines(g, [{ text: word, size: 1 }], w, h, rng(7 + i));
+        },
+      };
+    }
+    const m = s.milestone === undefined ? undefined : milestones[s.milestone];
+    const sizes = [0.62, 1.0, 0.78];
+    return {
+      ...base,
+      shape: MILESTONE_SIGN,
+      yaw: s.yaw,
+      paint: (g, w, h) =>
+        paintLines(g, s.lines.map((text, k) => ({ text, size: sizes[k]! })), w, h, rng(101 + i)),
+      scroll: m && {
+        side: s.scrollSide ?? 1,
+        paint: (g, w, h) =>
+          paintScroll(g, m.org, `${m.label} \u00b7 ${m.role}`, m.story, w, h, rng(301 + i)),
+      },
+    };
+  });
 }
 
 /**

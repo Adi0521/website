@@ -43,7 +43,17 @@ export interface MaskStamp {
   rim: number;
   /** Per-brush fill delay (§6.2). Omitted falls back to the global default. */
   fillDelay?: number;
+  /**
+   * Per-mark press-deeper, 0..1, indexed by the mark id in the mask's BLUE
+   * channel (blue/red = (id + 1)/8; zero blue = no id). 1 presses that mark to
+   * MASK_BOOST_DEPTH × `depth` whatever its own age-depth — the timeline's
+   * hovered footprint (§8.2). Up to 8 marks; omitted = none.
+   */
+  boost?: readonly number[];
 }
+
+/** Must match the length of uMaskBoost in sim.frag. */
+export const MASK_MARKS = 8;
 
 export interface TextMaskOptions {
   /** CSS font shorthand minus the size — e.g. `700` and `Mattone`. */
