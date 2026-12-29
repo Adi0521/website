@@ -40,7 +40,7 @@ A personal site set on a beach at low sun. Sand is a live, deformable surface th
 - **Accurate shadows.** Heightfield shadow marching for sand-on-sand; blob and contact shadows for props.
 - **Autonomous camera rotation.** The prototype's idle orbit drift is scaffolding and does not ship. Scroll owns the camera; an autonomous orbit fights it, destabilises text placement over a live scene, and makes the focus pull impossible to aim. Pointer parallax of a degree or two that eases back to rest is fine.
 - **A second visual system for focus pages.** Same scene, reduced.
-- **A game.** No free camera, no controllable character.
+- **A game.** No free camera. *Revised:* there is now a controllable character, a small yellow bird visitors walk around the About beach (`src/about/walker.ts`), but walking stays optional: every place is also on the map and in the nav. The scrolling About described in §8 remains as `?walk=off` and for reduced motion.
 - **Sand persistence across sessions.** State lives in a texture and dies on reload.
 - **Effect parity on mobile.**
 - **A CMS.** Projects are code.

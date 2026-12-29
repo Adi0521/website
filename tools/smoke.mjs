@@ -232,6 +232,39 @@ try {
     );
   }
 
+  // The walking layout, which is what a visitor gets (src/about/walker.ts).
+  // Waits on state rather than time: software rendering runs at a few fps.
+  const until = (fn, arg) =>
+    page.waitForFunction(fn, { timeout: 60000 }, arg).then(() => true).catch(() => false);
+  const opening = await page.evaluate(() => {
+    const w = window.__about?.walker;
+    return { walk: document.documentElement.dataset.walk, sit: w?.sit, hz: w?.hz };
+  });
+  check(
+    "the bird starts sat down, facing the visitor",
+    opening.walk === "avatar" && opening.sit === 1 && opening.hz > 0.95,
+    `sit ${opening.sit}, heading z ${opening.hz?.toFixed(2)}`,
+  );
+  await page.evaluate(() => window.__about.walker.goTo(0.45, 3));
+  check(
+    "sent somewhere, it gets up and walks there",
+    await until(() => {
+      const w = window.__about.walker;
+      return w.sit === 0 && Math.hypot(w.x - 0.45, w.z - 3) < 0.1;
+    }),
+  );
+  await page.click("[data-map-open]");
+  const places = await page.evaluate(() => ({
+    open: document.querySelector("dialog.map")?.open,
+    pins: document.querySelectorAll("[data-place]").length,
+  }));
+  check("the map opens with every place on it", places.open && places.pins >= MILESTONE_COUNT + 6,
+    `${places.pins} places`);
+
+  // Everything below is the scrolling layout, which reduced motion still uses.
+  await page.goto(`${BASE}/?walk=off`, { waitUntil: "networkidle0" });
+  await page.waitForFunction("window.__beach !== undefined", { timeout: 20000 });
+
   // Scroll owns the camera (PRD §3). Run before the field tests below, which
   // stop the loop.
   const scroll = await page.evaluate(async () => {

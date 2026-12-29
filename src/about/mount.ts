@@ -22,7 +22,7 @@ import { beachHeight } from "../sand/params";
 import { DEFAULT_SCROLL } from "../scroll";
 import { DEFAULT_CAMERA } from "../beach";
 import { WALK, WALK_SIGNS, printCentre } from "./layout";
-import { Walker } from "./walker";
+import { Walker, openingDistance } from "./walker";
 
 export class AboutStations {
   private readonly hero: HeroName;
@@ -361,7 +361,7 @@ export class AboutStations {
     // The signs have no layout dependency, only a font one, so they are
     // simply rebuilt whenever the name is (and again when their face loads).
     this.signs.build(this.signEl, MILESTONES, (z) => beachHeight(z, water));
-    if (this.hero.build(this.el, sand, water.seaLevel, aimX(DEFAULT_HERO.z))) this.pending = false;
+    if (this.hero.build(this.el, sand, water.seaLevel, aimX(DEFAULT_HERO.z), roomAt(DEFAULT_HERO.z))) this.pending = false;
   }
 
   /**
@@ -402,6 +402,14 @@ export class AboutStations {
     this.beach.picker = null;
     this.beach.maskStamp = null;
   }
+}
+
+/** Width of beach the opening view shows at depth `z`, less a margin. */
+function roomAt(z: number): number {
+  const aspect = innerWidth / innerHeight;
+  const distance = WALK ? openingDistance(aspect) : DEFAULT_CAMERA.distance;
+  const depth = distance + (DEFAULT_SCROLL.startZ - z) * Math.cos(DEFAULT_CAMERA.elevation);
+  return 0.92 * aspect * depth * Math.tan((DEFAULT_CAMERA.fovDeg * Math.PI) / 360);
 }
 
 /**

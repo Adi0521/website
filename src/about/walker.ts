@@ -1,5 +1,5 @@
 /**
- * Walking the beach as the bird (?walk=avatar): input, movement, camera.
+ * Walking the beach as the bird: input, movement, camera.
  *
  * What its body does about it is bird.ts. Here is where it goes:
  *
@@ -31,11 +31,20 @@ const ACCEL = 7;
 /** Seconds to take off and get clear, and to come down again. */
 const TAKEOFF = 0.75;
 const LANDING = 0.85;
+/** Seconds to get up from sitting. */
+const STAND = 0.4;
 /** Dry sand it likes between itself and the water's edge. */
 const DRY = 0.16;
 
 /** Low for the opening (the view the name was composed in), higher once off. */
 const LOW = { elevation: DEFAULT_CAMERA.elevation, distance: DEFAULT_CAMERA.distance };
+/** A narrow screen backs the opening off, so the bird does not fill it and the
+ *  name behind has room (mount.ts sizes the name to what is left). */
+export function openingDistance(aspect: number): number {
+  return LOW.distance + 1.3 * clamp((1.05 - aspect) / 0.55, 0, 1);
+}
+/** The heading the default page opens on, which the name is centred for. */
+const AZIMUTH = DEFAULT_CAMERA.azimuth - DEFAULT_SCROLL.arc / 2;
 const HIGH = { elevation: 0.42, distance: 3.0 };
 /** The look point sits this far seaward of the avatar. */
 const LOOK_AHEAD = 0.5;
@@ -71,10 +80,12 @@ export class Walker {
   z = START.z;
   private vx = 0;
   private vz = 0;
-  /** Unit heading. To begin with, half toward the visitor and half toward the
-   *  first sign, so the opening view has its face. */
-  hx = 0.86;
-  hz = 0.51;
+  /** Unit heading. To begin with, straight at the visitor. */
+  hx = Math.cos(AZIMUTH);
+  hz = Math.sin(AZIMUTH);
+  /** 1 sat down, as it starts; it gets up the first time it is sent anywhere. */
+  private sit = 1;
+  private rising = false;
 
   private goal: { x: number; z: number; speed: number; arrive: (() => void) | null } | null = null;
   private stuck = 0;
@@ -264,6 +275,7 @@ export class Walker {
       moved,
       alt,
       wing,
+      sit: smooth(this.sit),
       ground: (z) => beachHeight(z, water),
     }, dt);
   }
@@ -337,6 +349,8 @@ export class Walker {
 
   update(dt: number): void {
     if (!this.detach) return;
+    if (this.goal || this.keys.size || this.flight) this.rising = true;
+    if (this.rising) this.sit = Math.max(0, this.sit - dt / STAND);
     if (this.flight) {
       this.stepFlight(dt);
       this.near = -1;
@@ -374,6 +388,9 @@ export class Walker {
       }
     }
 
+    // Up on its feet before it goes anywhere.
+    if (this.sit > 0.25) wx = wz = 0;
+
     const k = 1 - Math.exp(-ACCEL * 1.6 * dt);
     this.vx += (wx * speed - this.vx) * k;
     this.vz += (wz * speed - this.vz) * k;
@@ -384,7 +401,7 @@ export class Walker {
     this.avoidSigns(dt, speed, wx !== 0 || wz !== 0);
 
     const moved = Math.hypot(this.x - px, this.z - pz);
-    if (this.goal && dt > 0) this.stuck = moved / dt < 0.12 ? this.stuck + dt : 0;
+    if (this.goal && dt > 0 && this.sit <= 0.25) this.stuck = moved / dt < 0.12 ? this.stuck + dt : 0;
     if (moved > 1e-4) {
       // Turns quickly, never snaps.
       const t = 1 - Math.exp(-12 * dt);
@@ -423,10 +440,10 @@ export class Walker {
   private placeCamera(): void {
     const cam = this.beach.camera;
     cam.target = [this.camX, beachHeight(this.camZ, this.beach.config.water), this.camZ];
-    // The heading the default page opens on, which the name is centred for.
-    cam.azimuth = DEFAULT_CAMERA.azimuth - DEFAULT_SCROLL.arc / 2;
+    cam.azimuth = AZIMUTH;
     cam.elevation = LOW.elevation + (HIGH.elevation - LOW.elevation) * this.lift;
-    cam.distance = LOW.distance + (HIGH.distance - LOW.distance) * this.lift;
+    const low = openingDistance(innerWidth / innerHeight);
+    cam.distance = low + (HIGH.distance - low) * this.lift;
   }
 
   /**

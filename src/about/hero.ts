@@ -124,6 +124,8 @@ export class HeroName {
   private tex: WebGLTexture | null = null;
   private maskPx = 1;
   private text = "";
+  /** Under 1 on a screen too narrow for the full-width name. */
+  private scale = 1;
 
   private centre: [number, number, number] = [0, 0, 0];
   private right: [number, number, number] = [1, 0, 0];
@@ -154,12 +156,13 @@ export class HeroName {
    * The scene always sets the name on one line.
    *
    * `sandY` is the beach (or seabed) height at the name's z, `seaY` still
-   * water, and `x` the world x it is centred on.
+   * water, `x` the world x it is centred on, and `room` the width of beach in
+   * view there: a name wider than that shrinks to fit, whole.
    *
    * Returns false when the element has no layout yet — which is a real state
    * during a route change, not an error. The caller retries.
    */
-  build(el: HTMLElement, sandY: number, seaY: number, x: number): boolean {
+  build(el: HTMLElement, sandY: number, seaY: number, x: number, room = Infinity): boolean {
     const label = (el.textContent ?? "").replace(/\s+/g, " ").trim();
     if (el.offsetHeight < 4 || !label) return false;
     this.text = label;
@@ -186,12 +189,14 @@ export class HeroName {
     const asc = m.actualBoundingBoxAscent || fpx * 0.75;
     const desc = m.actualBoundingBoxDescent || 0;
 
+    this.scale = Math.min(1, room / this.opts.width);
     // World units per canvas pixel. `width` is the width of the ink itself.
-    const pxToWorld = this.opts.width / inkW;
+    const pxToWorld = (this.opts.width * this.scale) / inkW;
     // Stood on the bed: the baseline sits `sink` into it, but at least `rise`
     // above still water.
     const bed = sandY - this.opts.sink;
-    const base = Math.max(bed, seaY + this.opts.rise);
+    // A shrunk name stands higher, or the swash would cover most of it.
+    const base = Math.max(bed, seaY + this.opts.rise + 0.13 * (1 - this.scale));
     // How far the letters have to carry on below the baseline to reach the bed.
     const footPx = Math.round((base - bed) / pxToWorld);
 
@@ -287,13 +292,13 @@ export class HeroName {
       normal: this.normal,
       halfW: this.halfW,
       halfH: this.halfH,
-      thickness: this.opts.thickness,
+      thickness: this.opts.thickness * this.scale,
       px: this.maskPx,
       cut: this.opts.cut,
       erode: this.opts.erode,
       soft: this.opts.soft,
       strength: this.opts.strength,
-      crumble: this.opts.crumble,
+      crumble: this.opts.crumble * this.scale,
       relief: this.opts.relief,
     };
   }

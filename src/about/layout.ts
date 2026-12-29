@@ -3,20 +3,20 @@
  *
  * Two layouts:
  *
- *   default          scrolling backs the camera up the beach past the timeline.
- *   ?walk=avatar     TEST. Visitors walk an avatar round a compact beach
- *                    (src/about/walker.ts): work along the water to the right,
- *                    then the timeline as a trail curving up the beach; resume
- *                    and contact to the left.
+ *   default       visitors walk a bird round a compact beach
+ *                 (src/about/walker.ts): work along the water to the right,
+ *                 then the timeline as a trail curving up the beach; resume
+ *                 and contact to the left.
+ *   ?walk=off     the earlier layout: scrolling backs the camera up the beach
+ *                 past the timeline. Reduced motion always gets this one, held
+ *                 static (PRD §12), so it has to keep working.
  *
  * Two rules placed these. The sun is low and to the left, so a sign's shadow
  * runs ~3 units right and seaward: nothing tall stands up-left of the opening
  * view. And signs stand on the SEAWARD side of where you walk, so one never
  * comes between the camera and the avatar.
  *
- * Read once at load. In-app links keep the layout (nothing reloads); a full
- * reload of a URL without the flag goes back to the default. Reduced motion
- * always gets the default, which is static (PRD §12).
+ * Read once at load; in-app links keep the layout, since nothing reloads.
  */
 
 import { MILESTONES } from "./milestones";
@@ -24,7 +24,7 @@ import { PROJECTS } from "../routes/projects";
 
 export const WALK =
   typeof location !== "undefined" &&
-  new URLSearchParams(location.search).get("walk") === "avatar" &&
+  new URLSearchParams(location.search).get("walk") !== "off" &&
   !matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 if (WALK) document.documentElement.dataset.walk = "avatar";

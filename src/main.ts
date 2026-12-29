@@ -32,7 +32,15 @@ function boot(): void {
   const canvas = document.getElementById("scene") as HTMLCanvasElement | null;
   if (canvas) {
     try {
-      beach = new Beach({ canvas, onUnavailable: fallback });
+      beach = new Beach({
+        canvas,
+        onUnavailable: (err) => {
+          // Before the page takes over: the walker holds the arrow keys.
+          about?.unmount();
+          about = null;
+          fallback(err);
+        },
+      });
       // PRD §12: reduced motion means no camera motion either, so the scroll
       // driver is not wired at all rather than wired and suppressed.
       // The avatar owns the camera in the walking layout (about/walker.ts).

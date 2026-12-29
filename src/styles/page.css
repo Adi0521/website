@@ -147,7 +147,7 @@
 .trail li { min-height: 170vh; display: flex; flex-direction: column;
             justify-content: center; align-items: flex-start; }
 
-/* The avatar test (?walk=avatar, src/about/walker.ts). The beach fills the
+/* The walking layout (src/about/walker.ts). The beach fills the
    window and there is nothing to scroll, so the timeline list stops taking up
    length; it stays in the document for screen readers and the keyboard. */
 :root[data-walk="avatar"][data-mode="full"]:not([data-scene="off"]) { overflow: hidden; }
@@ -176,8 +176,12 @@
 .map-open:hover { color: var(--sun-rim); }
 
 /* Below the avatar, which stands where the line would otherwise be. */
-@media (max-width: 640px) {
+@media (max-width: 640px), (max-aspect-ratio: 1/1) {
   :root[data-walk="avatar"]:not([data-scene="off"]) .lede { position: fixed; top: 62vh; }
+}
+/* A phone on its side: the controls go to the corner, clear of the line. */
+@media (max-height: 480px) and (min-aspect-ratio: 1/1) {
+  .walk-ui { align-items: flex-end; right: max(1.25rem, env(safe-area-inset-right)); gap: 0.5rem; }
 }
 /* A phone has no M key and less beach in view, so the button is bigger. */
 @media (max-width: 640px) { .map-open { padding: 1rem 0; width: min(20rem, 88vw); font-size: 0.85rem; } }

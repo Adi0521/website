@@ -81,7 +81,14 @@ try {
     // snapshot is exactly the DOM a visitor without WebGL would get — which
     // §12 already requires to be complete on its own.
     const html = await page.evaluate(
-      () => "<!DOCTYPE html>\n" + document.documentElement.outerHTML,
+      () => {
+        // The layout is chosen per visitor at load (src/about/layout.ts), and
+        // reduced motion must not inherit this browser's choice.
+        const root = document.documentElement.cloneNode(true);
+        root.removeAttribute("data-walk");
+        root.removeAttribute("data-walked");
+        return "<!DOCTYPE html>\n" + root.outerHTML;
+      },
     );
     const out = path === "/" ? join(DIST, "index.html") : join(DIST, path, "index.html");
     await mkdir(dirname(out), { recursive: true });

@@ -155,6 +155,12 @@ export class FootprintTrail {
       // toward the sea, which is the way the toes point.
       const half = (o.stride / 2) * o.pxPerUnit;
       g.save();
+      // Each fill is blurred on its own, over the whole canvas unless clipped —
+      // and this canvas is mostly the bare sand between the prints.
+      const reach = half + o.footLength * o.pxPerUnit + soft * 4;
+      g.beginPath();
+      g.rect(cx - reach, cy - reach, reach * 2, reach * 2);
+      g.clip();
       g.translate(cx, cy);
       g.rotate(printHeading(i));
       this.foot(g, -off, half, -o.splay, false);

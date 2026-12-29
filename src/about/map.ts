@@ -1,5 +1,5 @@
 /**
- * The map (?walk=avatar): a drawn sheet over the beach, with every place on it.
+ * The map: a drawn sheet over the beach, with every place on it.
  *
  * Walking is the fun way round; this is the sure one. So it is plain DOM: a
  * modal <dialog> whose places are real buttons in walking order, which gives

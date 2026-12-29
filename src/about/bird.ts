@@ -17,6 +17,8 @@ const HIP_Z = -0.004;
 /** Each half of the leg. */
 const BONE = 0.062;
 const REACH = 2 * BONE * 0.985;
+/** How far the body comes down to sit: its belly rests just into the sand. */
+const SIT = 0.08;
 
 export interface BirdMotion {
   x: number;
@@ -29,6 +31,8 @@ export interface BirdMotion {
   /** Height above the sand, and wings open 0..1. */
   alt: number;
   wing: number;
+  /** 0 standing, 1 sat down on folded legs. */
+  sit: number;
   /** Beach height at a world z. */
   ground(z: number): number;
 }
@@ -100,8 +104,11 @@ export class Bird {
     let wantPitch = walking ? 0.05 + 0.07 * m.speed : 0;
     let wantYaw = 0;
     if (flying) wantPitch = 0.05;
-    if (this.idle > 2.5) wantYaw = 0.75 * Math.sign(Math.sin(this.idle * 1.1)) * (Math.sin(this.idle * 0.47) > -0.2 ? 1 : 0);
-    if (!this.idle) this.nextPeck = 4 + Math.random() * 3;
+    // Sat facing the visitor, it mostly looks at them.
+    if (m.sit > 0.5) wantYaw = Math.sin(this.idle * 0.45) < -0.8 ? 0.55 * Math.sign(Math.sin(this.idle * 0.225)) : 0;
+    else if (this.idle > 2.5) wantYaw = 0.75 * Math.sign(Math.sin(this.idle * 1.1)) * (Math.sin(this.idle * 0.47) > -0.2 ? 1 : 0);
+    // Sat down it only looks about: a peck from there would tip it on its face.
+    if (!this.idle || m.sit > 0) this.nextPeck = this.idle + 4 + Math.random() * 3;
     const peck = this.idle - this.nextPeck;
     if (peck > 0) {
       wantYaw = 0;
@@ -117,7 +124,7 @@ export class Bird {
     const flutter = Math.sin(this.time * (5 + 9 * b)) * (0.004 + 0.013 * b);
     this.flap = m.wing > 0.02 ? Math.sin(this.time * 34) * 0.75 + 0.15 : 0;
 
-    const y = m.ground(m.z) + m.alt;
+    const y = m.ground(m.z) + m.alt - SIT * m.sit;
     const bob = walking ? Math.abs(Math.sin(this.phase * Math.PI * 2)) * 0.007 : 0;
     const local = (f: Foot): [number, number, number] => {
       if (flying) return [f.side * 0.016, 0.075 - 0.03 * (1 - m.wing), -0.085];

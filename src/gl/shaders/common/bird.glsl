@@ -1,4 +1,4 @@
-// The avatar (?walk=avatar): a yellow sanderling in a blue scarf and a small
+// The avatar: a yellow sanderling in a blue scarf and a small
 // red hat. A distance field of plain rounded shapes, never displaced (see the
 // note on tunnelling in text.glsl), marched only inside a sphere round the
 // bird, so everywhere else it costs one sphere test. src/about/bird.ts poses it.
