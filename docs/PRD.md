@@ -283,6 +283,8 @@ Full fidelity. The only page where the simulation runs.
 
 **8.1 Hero.** Title carved in sand. Presses in on load, holds, erodes. Scrolling away accelerates decay; scrolling back re-presses. **Carved text is display type only** — body copy is real DOM text on a legible plate. Sand-carved paragraphs would be unreadable and an accessibility failure.
 
+**As built (30 December 2026), bird layout:** the name is engraved in the wall of a sandcastle standing in the surf (`src/about/castle.ts`), set in Lilita One and still painted from the page's own `<h1>`. A letter is pinned to its right-hand tower with a bobbing arrow over it, and opens in place. Every other sign keeps its writing in a bottle beside it (`src/props/bottle.ts`): the cork pops, the note rises out and unrolls. `?walk=off` keeps the standing letters and the paper scrolls.
+
 **8.2 Timeline — the footprint trail.** Milestones running toward the horizon, recent ones near and crisp, older ones receding and half-eroded. Uses `press`, already built. Erosion doing double duty as a time metaphor only works because the sand is real. Hover or scrub presses a footprint deeper and surfaces its label. Keyboard-navigable as a list.
 
 **8.3 Work slideshow.** **One stage, agents swap.** Advancing calls `exit()` on the current agent and `enter()` on the next; the outgoing agent's marks erode naturally while the incoming one starts writing, which gives a transition for free and guarantees only one agent is ever active.

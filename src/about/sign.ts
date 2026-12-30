@@ -20,7 +20,7 @@
 import { DEFAULT_CAMERA } from "../beach";
 import type { Milestone } from "./milestones";
 import { DEFAULT_TRAIL } from "./trail";
-import { WALK, WALK_SIGNS, plotNear, type Plot } from "./layout";
+import { LETTER_PAGE, WALK, WALK_SIGNS, plotNear, type Plot } from "./layout";
 import { FRAME } from "../props/signs";
 
 /** Must match MAX_SIGNS in common/sign.glsl. The shader's limit, not the
@@ -32,7 +32,7 @@ const SIGN_FONT = '"CaveatBrush"';
 
 export interface SignProp {
   /** A clay one (props/signs.ts), or null for the old weathered board. */
-  kind: "hanging" | "left" | "right" | null;
+  kind: "hanging" | "left" | "right" | "letter" | null;
   /** The colour of its letters, linear. */
   ink: readonly [number, number, number];
   /** Its frame before the wind moves it. */
@@ -56,9 +56,12 @@ export interface SignProp {
    * rod height — sign-local, as the shader reads it.
    */
   scroll: [number, number, number, number] | null;
+  /** The scroll's middle along the board, and how far in front of it. */
+  scrollAt: [number, number];
   /** The scroll's text in the atlas. */
   scrollUV: [number, number, number, number];
-  /** 0 rolled .. 1 unrolled, eased toward `scrollTarget` every frame. */
+  /** 0 rolled .. 1 unrolled, brought to `scrollTarget` a little every frame.
+   *  A clay sign's is kept in a bottle, and only unrolls from PAGE on. */
   open: number;
   scrollTarget: number;
   /** 0..1: its milestone's prints are hovered (or keyboard-focused). */
@@ -66,6 +69,14 @@ export interface SignProp {
   /** Milestone this sign belongs to, or -1. */
   milestone: number;
 }
+
+/** How far through opening a bottle its note is out and starts to unroll. */
+export const PAGE = 0.6;
+/** Where a bottle's note hangs to be read: along the sign, in front, how high. */
+const NOTE_AT = { x: 0.31, z: 0.19, y: 0.335 };
+/** Whether there is a page to draw, and how far it has unrolled. */
+export const pageOut = (s: SignProp): boolean => !s.kind || s.open > PAGE;
+export const pageOpen = (s: SignProp): number => (s.kind ? Math.max(0, (s.open - PAGE) / (1 - PAGE)) : s.open);
 
 export interface SignSet {
   texture: WebGLTexture;
@@ -187,7 +198,7 @@ export class SignPosts {
     // as the scroll ends, and a right-hand sign that close is cut off.
     const count = milestones.length;
     const sideOf = (i: number) => ((count - 1 - i) % 2 === 0 ? -1 : 1);
-    const placed: Placed[] = WALK ? walkPlaced() : [
+    const placed: Placed[] = WALK ? [...walkPlaced(), letterPlaced()] : [
       {
         // Square across the trail where it begins: the prints start just
         // past it (trail.ts keeps its mask clear of z < ~5).
@@ -282,8 +293,13 @@ export class SignPosts {
           MILESTONE_SIGN.scrollHalfW,
           MILESTONE_SIGN.scrollLength,
           // The rod sits just under the board's top edge.
-          p.shape.boardY + p.shape.boardHalfH - 0.012,
+          p.kind ? NOTE_AT.y : p.shape.boardY + p.shape.boardHalfH - 0.012,
         ];
+        // An old board's hangs just off its end, a hair in front of its face
+        // (the rod is nailed onto the front).
+        sign.scrollAt = p.kind
+          ? [NOTE_AT.x, NOTE_AT.z]
+          : [p.scroll.side * (p.shape.boardHalfW + 0.008 + MILESTONE_SIGN.scrollHalfW), p.shape.boardHalfT + 0.006];
         sign.scrollUV = paint(p.scroll.paint, c.page, SCROLL_W, scrollH);
       }
       return sign;
@@ -329,6 +345,7 @@ export class SignPosts {
       uv,
       px: CELL_W,
       scroll: null,
+      scrollAt: [0, 0],
       scrollUV: [0, 0, 0, 0],
       open: 0,
       scrollTarget: 0,
@@ -359,11 +376,16 @@ export class SignPosts {
       if (!s.scroll) return;
       const g = scrollGeom(s);
       const pad = 0.025;
-      const ts = rayBox(
-        o, d,
-        [g.xc - g.hw - pad, g.yr - g.rr - pad, g.z0 - pad],
-        [g.xc + g.hw + pad, g.yt + pad, g.z0 + pad],
-      );
+      // While its note is put away, a clay sign's bottle (props/bottle.ts).
+      const ts = pageOut(s)
+        ? rayBox(
+          o, d,
+          [g.xc - g.hw - pad, g.yr - g.rr - pad, g.z0 - pad],
+          [g.xc + g.hw + pad, g.yt + pad, g.z0 + pad],
+        )
+        : s.kind === "letter"
+          ? rayBox(o, d, [-bw * 1.2, by - bh * 1.2, -bt], [bw * 1.2, by + bh * 4.5, bt * 5])
+          : rayBox(o, d, [0.235, 0, 0.11], [0.375, 0.21, 0.23]);
       // A scroll in front of its own board's face still wins the tie. The
       // finite check matters: a miss is Infinity, and Infinity <= Infinity
       // would make every ray "hit" a scroll and block the sand everywhere.
@@ -438,6 +460,12 @@ export class SignPosts {
     return this.value?.signs[i]?.open ?? 0;
   }
 
+  /** Whether scroll `i` is far enough open for the camera to go in to it. */
+  readable(i: number): boolean {
+    const s = this.value?.signs[i];
+    return !!s && s.open > (s.kind ? 0.5 : 0.75);
+  }
+
   /**
    * The close-up for reading scroll `i`, fully unrolled: square on to the page
    * from a touch above, near enough that the page fills most of the frame.
@@ -465,6 +493,11 @@ export class SignPosts {
     // About a second to unroll — paper has some weight to it.
     const k = 1 - Math.exp(-3.5 * dt);
     for (const s of this.value.signs) {
+      if (s.kind) {
+        // A cork, a note and a page in turn, so at a steady pace.
+        s.open += Math.max(-dt / 1.1, Math.min(dt / 1.6, s.scrollTarget - s.open));
+        continue;
+      }
       s.open += (s.scrollTarget - s.open) * k;
       if (Math.abs(s.scrollTarget - s.open) < 0.001) s.open = s.scrollTarget;
     }
@@ -477,7 +510,7 @@ export class SignPosts {
   /** A hanging plank swings a little on its bar; not while it is being read. */
   private swing(s: SignProp, i: number): void {
     if (s.kind !== "hanging") return;
-    const still = Math.max(0, 1 - 1.2 * s.open);
+    const still = Math.max(0, 1 - 2.5 * s.open);
     const a = still * (0.03 * Math.sin(this.time * 1.25 + i * 1.7) + 0.018 * Math.sin(this.time * 2.1 + i));
     const { foot, up, normal } = s.rest;
     const c = Math.cos(a), d = Math.sin(a);
@@ -498,6 +531,17 @@ export class SignPosts {
     this.value = null;
   }
 }
+
+/** The letter on the castle, which moves it to where it hangs (castle.ts). */
+const letterPlaced = (): Placed => ({
+  kind: "letter",
+  x: 0,
+  z: 0,
+  shape: { ...TIMELINE_SIGN, boardHalfH: 0.01 },
+  yaw: 0,
+  paint: () => {},
+  scroll: { side: 1, paint: (g, w, h) => paintScroll(g, LETTER_PAGE.title, LETTER_PAGE.sub, LETTER_PAGE.body, w, h, rng(299)) },
+});
 
 /** The walking layout's signs (layout.ts), in the shapes the default uses. */
 function walkPlaced(): Placed[] {
@@ -542,10 +586,9 @@ function walkPlaced(): Placed[] {
  */
 function scrollGeom(s: SignProp, open?: number) {
   const [side, hw, len, yt] = s.scroll!;
-  const o = open ?? s.open;
+  const o = open ?? pageOpen(s);
   const op = o * o * (3 - 2 * o);
-  const xc = side * (s.board[0] + 0.008 + hw);
-  const z0 = s.board[2] + 0.006;
+  const [xc, z0] = s.scrollAt;
   const rr = 0.01 + (0.006 - 0.01) * op;
   const yr = yt - 0.0035 - rr - len * op;
   return { side, hw, len, yt, xc, z0, rr, yr };

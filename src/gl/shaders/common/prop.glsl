@@ -3,8 +3,8 @@
 // more thing a ray can hit, so they take the same sun, sky, haze and focus
 // blur as everything else. Their shadow comes from a map drawn from the sun.
 
-uniform float uPropOn;
-uniform sampler2D uPropCol, uPropNor, uPropDepth;
+uniform float uPropOn, uGlassOn;
+uniform sampler2D uPropCol, uPropNor, uPropDepth, uGlassNor, uGlassDepth;
 uniform highp sampler2DShadow uPropSun;
 /** Near and far planes of the pass that drew them. */
 uniform vec2 uPropNF;
@@ -13,13 +13,18 @@ uniform mat4 uPropToSun;
 /** Where each stands: x, z, radius, how dark the contact is. */
 uniform vec4 uPropFoot[8];
 
-/** Distance along this pixel's ray to a sprite, or -1. */
-float propHit(vec3 rd){
-  if(uPropOn < 0.5) return -1.0;
-  float d = texelFetch(uPropDepth, ivec2(gl_FragCoord.xy), 0).r;
+float propAlong(float d, vec3 rd){
   if(d >= 1.0) return -1.0;
   float n = uPropNF.x, f = uPropNF.y;
   return 2.0*n*f/((f + n) - (d*2.0 - 1.0)*(f - n))/dot(rd, uWw);
+}
+/** Distance along this pixel's ray to a sprite, or -1. */
+float propHit(vec3 rd){
+  return uPropOn < 0.5 ? -1.0 : propAlong(texelFetch(uPropDepth, ivec2(gl_FragCoord.xy), 0).r, rd);
+}
+/** And to the message bottles' glass. */
+float glassHit(vec3 rd){
+  return uGlassOn < 0.5 ? -1.0 : propAlong(texelFetch(uGlassDepth, ivec2(gl_FragCoord.xy), 0).r, rd);
 }
 
 /** 0 lit, 1 shadowed. */

@@ -74,6 +74,11 @@ export class Program {
     if (l) this.gl.uniform1fv(l, v);
   }
 
+  f2v(name: string, v: Float32Array): void {
+    const l = this.at(name) ?? this.at(`${name}[0]`);
+    if (l) this.gl.uniform2fv(l, v);
+  }
+
   f3v(name: string, v: Float32Array): void {
     const l = this.at(name) ?? this.at(`${name}[0]`);
     if (l) this.gl.uniform3fv(l, v);

@@ -60,6 +60,8 @@ const CAMERA_EASE = 3.2;
 const NEAR = 0.75;
 /** The clearance the avatar keeps from a sign. */
 const CLEAR = 0.1;
+/** Its bottle, a little in front, and room to pass it (props/bottle.ts). */
+const BOTTLE = { x: 0.29, z: 0.17, clear: 0.11 };
 
 /** Fences are for people: this near one it flutters up and over, this high. */
 const HOP_REACH = 0.27;
@@ -566,6 +568,13 @@ export class Walker {
    */
   private avoidSigns(dt: number, speed: number, walking: boolean): void {
     for (const s of WALK_SIGNS) {
+      if (s.scroll) {
+        const bx = this.x - (s.x + BOTTLE.x), bz = this.z - (s.z + BOTTLE.z), d = Math.hypot(bx, bz);
+        if (d > 1e-4 && d < BOTTLE.clear) {
+          this.x += (bx / d) * (BOTTLE.clear - d);
+          this.z += (bz / d) * (BOTTLE.clear - d);
+        }
+      }
       const [l, r] = wallOf(s);
       const nx = clamp(this.x, s.x + l, s.x + r);
       const dx = this.x - nx;
@@ -590,7 +599,7 @@ export class Walker {
     const text = this.hooks.reading()
       ? "" // a Close button stands here instead (mount.ts)
       : s && this.hasWalked && !this.goal && !this.flight && s.scroll
-        ? "Tap the sign to open it"
+        ? "Tap the bottle to read it"
         : this.hasWalked
           ? ""
           : "Tap the sand to walk. Drag to draw.";

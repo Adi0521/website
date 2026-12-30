@@ -26,7 +26,7 @@ import compositeSrc from "./shaders/composite.frag";
 export type { TextProp } from "../about/hero";
 import type { TextProp } from "../about/hero";
 import type { SignSet } from "../about/sign";
-import { MAX_SIGNS } from "../about/sign";
+import { MAX_SIGNS, pageOpen, pageOut } from "../about/sign";
 
 export interface CursorState {
   /** World XZ of the ring. */
@@ -164,7 +164,9 @@ export class BeachRenderer {
     // draw: left unset it defaults to unit 0, which holds the sand field, and a
     // stray fetch there would be read as letter coverage.
     this.prog.tex("uText", 2, text?.texture ?? field.staticTexture);
-    this.prog.f("uTextOn", text ? 1 : 0);
+    this.prog.f("uTextOn", text && !text.carve ? 1 : 0);
+    this.prog.f("uTextCarve", text?.carve ? 1 : 0);
+    if (text?.collar) this.prog.f3("uTextCollar", ...text.collar);
     this.prog.f("uTextSolid", text && text.solid !== false ? 1 : 0);
     if (text) {
       this.prog.f3("uTextC", text.centre[0], text.centre[1], text.centre[2]);
@@ -204,11 +206,12 @@ export class BeachRenderer {
       this.prog.f3v("uSignPost", flat((s) => s.post, 3));
       this.prog.f4v("uSignUV", flat((s) => s.uv, 4));
       this.prog.fv("uSignPx", flat((s) => [Math.max(s.px, 1)], 1));
-      this.prog.f4v("uScroll", flat((s) => s.scroll ?? [0, 0, 0, 0], 4));
+      this.prog.f4v("uScroll", flat((s) => (s.scroll && pageOut(s) ? s.scroll : [0, 0, 0, 0]), 4));
+      this.prog.f2v("uScrollAt", flat((s) => s.scrollAt, 2));
       // Eased in shape as well as in time: slow off the roll, slow to stop.
-      this.prog.fv("uScrollOpen", flat((s) => [s.open * s.open * (3 - 2 * s.open)], 1));
+      this.prog.fv("uScrollOpen", flat((s) => { const o = pageOpen(s); return [o * o * (3 - 2 * o)]; }, 1));
       this.prog.f4v("uScrollUV", flat((s) => s.scrollUV, 4));
-      this.prog.f4v("uSignClay", flat((s) => (s.kind ? [1, ...postsOf(s.kind), s.kind === "hanging" ? 0 : -s.board[2] - 0.011] : [0, 0, 0, 0]), 4));
+      this.prog.f4v("uSignClay", flat((s) => (s.kind ? [1, ...postsOf(s.kind), s.kind === "hanging" ? 0 : s.kind === "letter" ? -9 : -s.board[2] - 0.011] : [0, 0, 0, 0]), 4));
       this.prog.f3v("uSignInk", flat((s) => s.ink, 3));
       this.prog.fv("uSignHot", flat((s) => [s.hot], 1));
     }

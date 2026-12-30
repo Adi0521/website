@@ -80,6 +80,19 @@ float sunShadow(vec2 xz, float y0, vec3 L){
   return clamp(s, 0.0, 1.0);
 }
 
+// Packed sand: the beach's own, a shade darker, with a grain that stands up
+// off whichever way the surface faces. Fades out before it can shimmer.
+vec3 sandAlbedo(vec3 p, float t, vec3 tint, inout vec3 N){
+  vec3 q = p*430.0;
+  float near = 1.0/(1.0 + t*0.5);
+  vec3 a = abs(N);
+  vec2 f = a.y > max(a.x,a.z) ? q.xz : (a.x > a.z ? q.zy : q.xy);
+  float g0 = vn2(f), gx = vn2(f + vec2(0.6,0.0)), gy = vn2(f + vec2(0.0,0.6));
+  vec3 lump = vec3(vn2(p.xy*26.0 + p.z*19.0), vn2(p.yz*26.0 + 4.0), vn2(p.zx*26.0 + p.y*17.0)) - 0.5;
+  N = normalize(N + (vec3(gx - g0, gy - g0, g0 - gx)*0.22 + lump*0.16)*near);
+  return tint*(0.90 + 0.12*vn2(f*0.03) + 0.14*(vn2(f + 9.0) - 0.5)*near);
+}
+
 vec3 skyCol(vec3 rd, vec3 L){
   float up = clamp(rd.y, 0.0, 1.0);
   vec3 zenith  = vec3(0.169,0.298,0.463);
@@ -268,20 +281,30 @@ void main(){
     vec4 paint = signPainted(p, N, tProp, hot);
     albedo = mix(albedo, paint.rgb, paint.w);
     float glow = step(0.75, a.a), gloss = step(0.25, a.a)*(1.0 - glow);
-    float sh = sunShadow(p.xz, p.y, L);
+    float sandy = step(0.06, a.a)*(1.0 - step(0.25, a.a));
+    float sunny = 1.0;
+    if(sandy > 0.5){
+      vec2 cut = textCarve(p, L, tProp, N);
+      albedo = sandAlbedo(p, tProp, albedo, N);
+      // Damp where it was dug, and up from where the waves reach.
+      albedo *= mix(vec3(1.0), vec3(0.40,0.34,0.29), cut.x);
+      albedo *= mix(vec3(0.62,0.60,0.58), vec3(1.0), smoothstep(-0.02, 0.10, p.y + 0.05*vn2(p.xz*14.0 + p.y*9.0)));
+      sunny = cut.y;
+    }
+    float sh = min(sunny, sunShadow(p.xz, p.y, L));
     sh = min(sh, 1.0 - propShadow(p + N*0.006));
     sh = min(sh, 1.0 - signShadow(p, L));
     sh = min(sh, 1.0 - birdShadow(p, L));
     sh = min(sh, 1.0 - fenceShadow(p, L));
-    vec3 direct  = SUN_RIM*max(dot(N,L), 0.0)*sh*uExposure/max(sin(uSunEl), 0.10)*0.62;
+    vec3 direct  = SUN_RIM*max(dot(N,L), 0.0)*sh*uExposure/max(sin(uSunEl), 0.10)*mix(0.62, 0.95, sandy);
     vec3 ambient = SAND_SHADOW*(0.45 + 0.55*max(N.y,0.0))*uSky*1.25;
     vec3 bounce  = SAND_LIT*uSky*0.42*(0.35 + 0.65*max(-N.y,0.0));
     col = albedo*(direct + ambient + bounce);
     vec3 Vv = normalize(ro - p);
     float nh = max(dot(N, normalize(L + Vv)), 0.0);
     // Clay: a broad, soft sheen, and the low sun catching its edges.
-    col += SUN_RIM*pow(nh, 18.0)*0.055*sh;
-    col += SUN_RIM*pow(1.0 - max(dot(N,Vv), 0.0), 3.0)*0.10*sh;
+    col += SUN_RIM*pow(nh, 18.0)*0.055*sh*(1.0 - sandy);
+    col += SUN_RIM*pow(1.0 - max(dot(N,Vv), 0.0), 3.0)*0.10*sh*(1.0 - 0.6*sandy);
     col += gloss*vec3(0.9)*pow(max(dot(reflect(-Vv,N), normalize(vec3(-0.3,0.8,0.5))), 0.0), 24.0);
     // A hovered sign's paint catches the light (§8.2).
     col += SUN_RIM*paint.w*paint.rgb*hot*0.30*(0.4 + 0.6*sh);
@@ -314,7 +337,7 @@ void main(){
       col = mix(body, skyCol(reflect(-V, WN), L), fres*0.38);
 
       // the name's shadow on the water: dims the body and kills the glint
-      float tsh = max(textShadow(p, L), birdShadow(p, L));
+      float tsh = max(max(textShadow(p, L), birdShadow(p, L)), propShadow(p));
       col *= 1.0 - tsh*0.38;
 
       vec3 Hw = normalize(L + V);
@@ -425,6 +448,20 @@ void main(){
     }
 
     if(uView == 0) col = mix(col, skyCol(rd, L), 1.0 - exp(-tHit*uFog));
+  }
+
+  // Whatever is behind a bottle, seen through it: a little green, more so where
+  // the glass is edge-on, with the sky and the sun on its surface.
+  float tGlass = glassHit(rd);
+  if(tGlass > 0.0 && tGlass < (tBird > 0.0 ? tBird : tNear) && uView == 0){
+    vec3 N = normalize(texelFetch(uGlassNor, ivec2(gl_FragCoord.xy), 0).xyz*2.0 - 1.0);
+    float edge = 1.0 - clamp(dot(N, -rd), 0.0, 1.0);
+    col *= mix(vec3(0.66,0.90,0.82), vec3(0.08,0.36,0.30), smoothstep(0.25, 1.0, edge));
+    col += skyCol(reflect(rd, N), L)*(0.05 + 0.50*pow(edge, 3.0));
+    float sh = 1.0 - propShadow(ro + rd*tGlass + N*0.02);
+    col += SUN_RIM*pow(max(dot(N, normalize(L - rd)), 0.0), 160.0)*2.6*sh;
+    // The tall window every toon bottle has.
+    col += 0.35*pow(max(dot(reflect(rd, N), normalize(vec3(-0.45,0.45,0.75))), 0.0), 40.0);
   }
 
   if(uView == 0){

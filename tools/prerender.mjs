@@ -54,8 +54,16 @@ try {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
 
-  await page.goto(BASE, { waitUntil: "networkidle0" });
-  await page.waitForFunction("window.__router !== undefined", { timeout: 20000 });
+  // Only the markup is wanted, and drawing the beach in software takes seconds
+  // a frame: stopped as soon as it exists. Polled on a timer, since the default
+  // waits on frames too.
+  const poll = { timeout: 60000, polling: 100 };
+  const open = async (url) => {
+    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 60000 });
+    await page.waitForFunction("window.__router !== undefined && (window.__beach?.stop(), true)", poll);
+  };
+
+  await open(BASE);
 
   // Read the route list from the running app rather than keeping a second copy
   // here: adding a project must not be able to leave its page unprerendered.
@@ -66,14 +74,13 @@ try {
 
   console.log("");
   for (const path of paths) {
-    await page.goto(BASE + path, { waitUntil: "networkidle0" });
-    await page.waitForFunction("window.__router !== undefined", { timeout: 20000 });
+    await open(BASE + path);
     // Wait for the route the URL asked for, not merely for a rendered page —
     // snapshotting mid-navigation would write one route's HTML at another's
     // address, which is worse than not prerendering at all.
     await page.waitForFunction(
       (p) => window.__router?.match?.path === p,
-      { timeout: 20000 },
+      poll,
       path,
     );
 

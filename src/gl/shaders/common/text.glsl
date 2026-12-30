@@ -29,7 +29,9 @@
 // speckle however coarse it gets.
 
 uniform sampler2D uText;
-uniform float uTextOn;
+uniform float uTextOn, uTextCarve;
+/** The sandcastle's plan: its towers' distance out and radius, half its wall. */
+uniform vec3 uTextCollar;
 /** 1 to march the letters as a solid; 0 leaves only their shadow. */
 uniform float uTextSolid;
 /** Quad centre in world space, and its basis: right, up, normal. */
@@ -278,6 +280,12 @@ vec3 textBump(vec3 p, vec3 N, float t){
  * base, without the waves needing to know the letters exist.
  */
 float textCollar(vec3 p){
+  if(uTextCarve > 0.5){
+    vec3 c = uTextCollar;
+    vec2 q = textLocal(p).xz + vec2(0.0, c.z);
+    float d = min(max(abs(q.x) - c.x, abs(q.y) - c.z*1.5), length(vec2(abs(q.x) - c.x, q.y)) - c.y);
+    return 1.0 - smoothstep(0.0, 0.10, d);
+  }
   if(uTextOn < 0.5) return 0.0;
   vec3 lp = textLocal(p);
   float d = abs(lp.z) - uTextTh;
@@ -285,4 +293,31 @@ float textCollar(vec3 p){
   float lod = clamp(log2(0.03/(2.0*uTextHW/uTextPx)), 0.0, 8.0);
   float m = maskAt(slabUV(lp), lod);
   return smoothstep(0.08, 0.35, m)*(1.0 - smoothstep(0.0, 0.08, max(d, 0.0)));
+}
+
+// ── The name on the sandcastle ─────────────────────────────────────────────
+//
+// The same mask, engraved in a flat wall instead of standing up (castle.ts).
+// Shading only: the groove's sides bend the normal, its floor is damp and
+// darker, and its own rim shades it from the sun.
+
+/** Turns `N` into the groove's; returns how deep, 0..1, and in y how much of the
+ *  sun its rim leaves. */
+vec2 textCarve(vec3 p, vec3 L, float t, inout vec3 N){
+  if(uTextCarve < 0.5 || dot(N, uTextN) < 0.7) return vec2(0.0, 1.0);
+  vec3 lp = textLocal(p);
+  if(abs(lp.z) > uTextTh || abs(lp.x) > uTextHW || abs(lp.y) > uTextHH) return vec2(0.0, 1.0);
+  float wpp = t/(uFov*uRes.y), texel = 2.0*uTextHW/uTextPx;
+  float lod = max(log2(max(wpp/texel, 1e-4)), 1.0);
+  // Trowelled by hand, so its edges are not quite true.
+  vec2 w = vec2(vn2(lp.xy*60.0), vn2(lp.xy*60.0 + 7.0)) - 0.5;
+  vec3 q = lp + vec3(w*uTextTh*0.22, 0.0);
+  float m = maskAt(slabUV(q), lod), e = texel*exp2(lod)*0.9;
+  vec2 g = vec2(maskAt(slabUV(q + vec3(e,0.0,0.0)), lod) - maskAt(slabUV(q - vec3(e,0.0,0.0)), lod),
+                maskAt(slabUV(q + vec3(0.0,e,0.0)), lod) - maskAt(slabUV(q - vec3(0.0,e,0.0)), lod));
+  N = normalize(N + (g.x*uTextR + g.y*uTextU)*1.3);
+  vec3 l = vec3(dot(L,uTextR), dot(L,uTextU), dot(L,uTextN));
+  vec2 s = l.xy/max(l.z, 0.15)*uTextTh*1.1;
+  float rim = max(maskAt(slabUV(q + vec3(s*0.5,0.0)), lod + 0.5), 0.0)*0.5 + maskAt(slabUV(q + vec3(s,0.0)), lod + 0.5)*0.5;
+  return vec2(m, mix(1.0, rim, m));
 }

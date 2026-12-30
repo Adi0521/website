@@ -2,7 +2,7 @@
  * The signs' timber, as clay: planks hung from a frame, and arrows on a post.
  *
  * Only the wood is here. Each piece is placed on its sign's own axes
- * (about/sign.ts), so a plank swings with its words and its scroll; the words
+ * (about/sign.ts), so a plank swings with its words; the words
  * themselves are painted on by the shader, from the signs' atlas.
  */
 
@@ -12,9 +12,8 @@ import { cyl, join, rod, slab, type Mat, type Shape, type V3 } from "./shape";
 
 const WOOD = 0x7f5a3c, POST = 0x73503a, ROPE = 0xd9c59a, YELLOW = 0xf7b50c, TEAL = 0x2f9c95, CORAL = 0xe0654a;
 
-/** The hanging frame, on a sign's axes. The right-hand post stands clear of
- *  the scroll at the plank's end. */
-export const FRAME = { left: -0.232, right: 0.327, bar: 0.392 };
+/** The hanging frame, on a sign's axes. */
+export const FRAME = { left: -0.232, right: 0.232, bar: 0.392 };
 
 /** An outline with its corners rounded off, `r` from each. */
 function soften(pts: [number, number][], r: number): [number, number][] {
@@ -66,11 +65,11 @@ const arrow = (way: number, color: number, bw: number, bh: number, bt: number, y
   );
 };
 
-const axes = (r: V3, u: V3, n: V3, p: V3): Mat => new Float32Array([...r, 0, ...u, 0, ...n, 0, ...p, 1]);
+export const axes = (r: V3, u: V3, n: V3, p: V3): Mat => new Float32Array([...r, 0, ...u, 0, ...n, 0, ...p, 1]);
 
 /** What to draw for one sign, if it is a clay one. */
 export function timber(s: SignProp): PropDraw[] {
-  if (!s.kind) return [];
+  if (!s.kind || s.kind === "letter") return [];
   const [bw, bh, bt, y] = s.board;
   const here = axes(s.right, s.up, s.normal, s.foot);
   if (s.kind === "hanging") {

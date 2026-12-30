@@ -25,6 +25,8 @@ export interface Opts {
   gloss?: boolean;
   /** Lit from within: lamps and screens. */
   glow?: boolean;
+  /** Beach sand: takes the ground's own grain (render.frag). */
+  sand?: boolean;
 }
 
 /** Column-major 4x4. */
@@ -94,7 +96,7 @@ export function at(shape: Shape, p?: V3, r?: V3, s?: number | V3): Shape {
 }
 
 function paint(pos: number[], nor: number[], idx: number[], color: number, o: Opts): Shape {
-  const c = [...linear(color), o.glow ? 1 : o.gloss ? 0.5 : 0];
+  const c = [...linear(color), o.glow ? 1 : o.gloss ? 0.5 : o.sand ? 0.15 : 0];
   const col: number[] = [];
   for (let i = 0; i < pos.length; i += 3) col.push(c[0]!, c[1]!, c[2]!, c[3]!);
   const s = { pos, nor, col, idx };
@@ -125,13 +127,51 @@ function lathe(profile: V4[], color: number, o: Opts, around = 28): Shape {
 }
 type V4 = [number, number, number, number];
 
+/** An outline of [radius, y] from the top down, smoothed and spun round. */
+export function turned(pts: [number, number][], color: number, o: Opts = {}): Shape {
+  const P = (i: number) => pts[Math.max(0, Math.min(pts.length - 1, i))]!;
+  const fine: [number, number][] = [];
+  for (let i = 0; i < pts.length - 1; i++)
+    for (let k = 0; k < 6; k++) {
+      const t = k / 6, [a, b, c, d] = [P(i - 1), P(i), P(i + 1), P(i + 2)];
+      fine.push([0, 1].map((q) => 0.5 * (2 * b[q]! + (c[q]! - a[q]!) * t + (2 * a[q]! - 5 * b[q]! + 4 * c[q]! - d[q]!) * t * t
+        + (3 * b[q]! - a[q]! - 3 * c[q]! + d[q]!) * t ** 3)) as [number, number]);
+    }
+  fine.push(pts[pts.length - 1]!);
+  return lathe(fine.map(([r, y], i): V4 => {
+    const a = fine[Math.max(0, i - 1)]!, b = fine[Math.min(fine.length - 1, i + 1)]!;
+    return [Math.max(0, r), y, a[1] - b[1], b[0] - a[0]];
+  }), color, o);
+}
+
 export function ball(radius: number, color: number, o: Opts = {}): Shape {
-  const n = radius < 0.06 && o.s === undefined ? 8 : 16;
+  // Rounder the bigger it is: a kernel of corn needs few sides.
+  const size = radius * (o.s === undefined ? 1 : typeof o.s === "number" ? o.s : Math.max(...o.s));
+  const n = size < 0.045 ? 6 : size < 0.1 ? 9 : size < 0.2 ? 12 : 16;
   const profile = Array.from({ length: n + 1 }, (_, i): V4 => {
     const a = (i / n) * Math.PI;
     return [Math.sin(a) * radius, Math.cos(a) * radius, Math.sin(a), Math.cos(a)];
   });
   return lathe(profile, color, o, n * 2 - 4);
+}
+
+/** A ball whose radius in each direction is `radius(x, y, z)`. */
+export function blob(radius: (x: number, y: number, z: number) => number, color: number, o: Opts = {}): Shape {
+  const m = 44, n = 64;
+  const on = (i: number, j: number): V3 => {
+    const a = (i / m) * Math.PI, b = (j / n) * Math.PI * 2;
+    const d: V3 = [Math.sin(a) * Math.cos(b), Math.cos(a), Math.sin(a) * Math.sin(b)];
+    const r = radius(...d);
+    return [d[0] * r, d[1] * r, d[2] * r];
+  };
+  const pos: number[] = [], nor: number[] = [];
+  for (let i = 0; i <= m; i++)
+    for (let j = 0; j <= n; j++) {
+      pos.push(...on(i, j));
+      const k = Math.min(m - 0.5, Math.max(0.5, i));
+      nor.push(...unit(...cross(sub(on(k, j + 0.5), on(k, j - 0.5)), sub(on(k + 0.5, j), on(k - 0.5, j)))));
+    }
+  return paint(pos, nor, grid(m, n), color, o);
 }
 
 /** A cylinder or cut-off cone with softened rims. Either radius may be 0. */

@@ -127,6 +127,13 @@
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-scene="off"]) .hero h1 { opacity: 1; }
 }
+/* The keyboard's way to the letter on the sandcastle; seen only when reached. */
+.letter-open:not(:focus-visible) { opacity: 0; pointer-events: none; }
+.letter-open { position: absolute; bottom: 1rem; } /* takes no room from the line above */
+.hero { position: relative; }
+:root[data-scene="off"] .letter-open { display: none; }
+/* The castle wants a chunkier face than the slab did. */
+:root[data-walk="avatar"] .hero h1 { font-family: var(--castle); font-weight: 400; letter-spacing: 0; }
 .lede { font-size: 1.15rem; max-width: 42ch; }
 
 /* ── the footprint trail (§8.2) ───────────────────────────────────────────── */
@@ -165,7 +172,7 @@
   position: absolute; top: 0; height: 1px; overflow: hidden;
 }
 :root[data-walk="avatar"] .lede { transition: opacity 400ms ease; }
-:root[data-walk="avatar"][data-walked] .lede { opacity: 0; }
+:root[data-walk="avatar"]:is([data-walked], [data-reading]) .lede { opacity: 0; }
 
 .walk-ui {
   position: fixed;
@@ -201,6 +208,7 @@
 }
 /* A phone on its side: the controls go to the corner, clear of the line. */
 @media (max-height: 480px) and (min-aspect-ratio: 1/1) {
+  :root[data-walk="avatar"] .lede { max-width: 26ch; }
   .walk-ui { align-items: flex-end; right: max(1.25rem, env(safe-area-inset-right)); gap: 0.5rem; }
 }
 /* A phone has no M key and less beach in view, so the button is bigger. */

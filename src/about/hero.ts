@@ -112,6 +112,11 @@ export interface TextProp {
    * pitted) surface counting as shadow.
    */
   solid?: boolean;
+  /** Not letters standing up, but engraved in the castle's wall (castle.ts). */
+  carve?: boolean;
+  /** The castle's plan, for the foam round it: how far out its towers stand,
+   *  their radius, and half the wall's thickness. */
+  collar?: [number, number, number];
   cut: number;
   erode: number;
   soft: number;

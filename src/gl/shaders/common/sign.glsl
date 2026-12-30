@@ -46,6 +46,8 @@ uniform vec3  uSignInk[MAX_SIGNS];
 // rod, the sheet (a plane from rod to roll) and the roll (a capped cylinder).
 /** side (+1 local right, -1 left, 0 = none), half width, unrolled length, rod height. */
 uniform vec4  uScroll[MAX_SIGNS];
+/** Its middle along the board, and how far out in front it hangs. */
+uniform vec2  uScrollAt[MAX_SIGNS];
 /** 0 rolled .. 1 open. */
 uniform float uScrollOpen[MAX_SIGNS];
 /** The page's text rectangle in the atlas. */
@@ -62,10 +64,8 @@ ScrollShape scrollShape(int i){
   ScrollShape k;
   k.s = q.x; k.hw = q.y; k.len = q.z; k.yt = q.w;
   k.open = uScrollOpen[i];
-  // Just off the board's end, a hair in front of its face (the rod is nailed
-  // onto the front).
-  k.xc = k.s*(uSignBoard[i].x + 0.008 + k.hw);
-  k.z0 = uSignBoard[i].z + 0.006;
+  k.xc = uScrollAt[i].x;
+  k.z0 = uScrollAt[i].y;
   // Fatter while rolled, thinner as the paper comes off it.
   k.rr = mix(0.010, 0.006, k.open);
   k.yr = k.yt - SCROLL_ROD - k.rr - k.len*k.open;
@@ -176,8 +176,10 @@ bool signHit(vec3 ro, vec3 rd, float maxT, out float tOut, out vec3 nOut, out fl
     // part 3: the roll.
     vec4 cr = capCyl(o, d, vec3(k.xc - k.hw - 0.002, k.yr, k.z0), vec3(k.xc + k.hw + 0.002, k.yr, k.z0), k.rr);
     if(cr.w > 0.0 && cr.w < tOut){ tOut = cr.w; nOut = signWorldDir(i, cr.xyz); part = 3.0; idx = i; any = true; }
-    // part 4: the rod, nailed across the board's corner.
-    vec4 cd = capCyl(o, d, vec3(k.s*(uSignBoard[i].x - 0.02), k.yt, k.z0), vec3(k.xc + k.s*(k.hw + 0.006), k.yt, k.z0), SCROLL_ROD);
+    // part 4: the rod, nailed across the board's corner; a bottle's note has
+    // one of its own.
+    float inner = uSignClay[i].x > 0.5 ? k.xc - k.hw - 0.006 : k.s*(uSignBoard[i].x - 0.02);
+    vec4 cd = capCyl(o, d, vec3(inner, k.yt, k.z0), vec3(k.xc + k.s*(k.hw + 0.006), k.yt, k.z0), SCROLL_ROD);
     if(cd.w > 0.0 && cd.w < tOut){ tOut = cd.w; nOut = signWorldDir(i, cd.xyz); part = 4.0; idx = i; any = true; }
   }
   return any;
@@ -215,8 +217,8 @@ float signShadowOne(int i, vec3 p, vec3 L){
   // which is every sand pixel but the strip its shadow lies on.
   vec3 cen = vec3(0.0, 0.5*q.z, 0.0);
   // Wide enough for an unrolled scroll off either end of the board.
-  float xr = b.x + (uScroll[i].x != 0.0 ? 0.03 + 2.0*uScroll[i].y : 0.0);
-  float rad = length(vec3(xr, 0.5*q.z - q.y, b.z + 2.0*q.x)) + 0.08;
+  float xr = uScroll[i].x != 0.0 ? max(b.x, abs(uScrollAt[i].x) + uScroll[i].y + 0.02) : b.x;
+  float rad = length(vec3(xr, 0.5*q.z - q.y, max(b.z + 2.0*q.x, uScrollAt[i].y))) + 0.08;
   float tc = max(dot(cen - o, d), 0.0);
   if(length(o + d*tc - cen) > rad) return 0.0;
   float res = 1.0, t = 0.015;

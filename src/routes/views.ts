@@ -48,6 +48,7 @@ const home: RouteDef = {
           : `A beach at low sun. The sand is live — press into it and it remembers,
              until the wind fills it back in or a wave takes it.`}
       </p>
+      ${WALK ? `<button type="button" class="map-open letter-open" data-letter>Read Adi's letter</button>` : ""}
     </section>
 
     ${WALK

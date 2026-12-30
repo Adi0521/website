@@ -158,16 +158,30 @@ export const WALK_SIGNS: WalkSign[] = [
   },
 ];
 
+/** The letter pinned to the sandcastle (castle.ts). Numbered after the signs,
+ *  since it opens as they do, but it is not a place to walk to. */
+export const LETTER = WALK_SIGNS.length;
+export const LETTER_PAGE: SignScroll = {
+  title: "Hi, I'm Adi",
+  sub: "Welcome to my beach",
+  body: "I study CS and bioengineering at Illinois, and I like building things where the two meet: neural simulations, protein design, medical devices.\n" +
+    "The signs along the beach tell the story. Tap one to walk over, or open the map.\n" +
+    "Thanks for stopping by!",
+};
+/** What is written at sign `i`, or in the letter. */
+export const pageOf = (i: number): SignScroll | undefined => (i === LETTER ? LETTER_PAGE : WALK_SIGNS[i]?.scroll);
+
 /** Where the avatar stands to read sign `s`: square in front, clear of it. */
 export const readingSpot = (s: WalkSign): { x: number; z: number } => ({ x: s.x, z: s.z + 0.5 });
 
 /** The little car: the one sprite that drives about, so it is never in the way. */
 export const CAR_PATH = "/work/car";
-/** How far a sign and the sprite to its left reach either side of its middle. */
+/** How far a sign, the sprite to its left and the bottle to its right reach
+ *  either side of its middle. */
 export const wallOf = (s: WalkSign): [number, number] => {
   const sprite = (s.plot !== undefined || s.milestone !== undefined) && s.path !== CAR_PATH;
   const hangs = s.lines.length > 1;
-  return [sprite ? -0.5 : hangs ? -0.24 : -0.22, hangs ? 0.335 : 0.22];
+  return [sprite ? -0.5 : hangs ? -0.24 : -0.22, s.scroll ? 0.35 : 0.22];
 };
 
 /** Centre of milestone `i`'s pair of prints. */

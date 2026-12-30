@@ -24,6 +24,8 @@ export interface PropScene {
   draws: PropDraw[];
   /** x, z, radius and darkness of each one's contact with the sand; at most 8. */
   feet: [number, number, number, number][];
+  /** Clear glass: seen through, so it is drawn apart. */
+  glass?: PropDraw[];
 }
 
 const NEAR = 0.05;
@@ -45,6 +47,11 @@ export class PropPass {
   private readonly nor: WebGLTexture;
   private readonly depth: WebGLTexture;
   private readonly sun: WebGLTexture;
+  /** The nearest glass at each pixel: which way it faces, and how far. */
+  private readonly glassFb: WebGLFramebuffer;
+  private readonly glassNor: WebGLTexture;
+  private readonly glassDepth: WebGLTexture;
+  private glassOn = false;
   private w = 0;
   private h = 0;
   private on = false;
@@ -65,6 +72,9 @@ export class PropPass {
     this.col = texture(gl.NEAREST);
     this.nor = texture(gl.NEAREST);
     this.depth = texture(gl.NEAREST);
+    this.glassNor = texture(gl.NEAREST);
+    this.glassDepth = texture(gl.NEAREST);
+    this.glassFb = gl.createFramebuffer()!;
     this.sun = texture(gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
     gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, SUN_SIZE, SUN_SIZE);
@@ -94,6 +104,12 @@ export class PropPass {
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, this.nor, 0);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, this.depth, 0);
     gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+    set(this.glassNor, gl.RGB10_A2, gl.RGBA, gl.UNSIGNED_INT_2_10_10_10_REV);
+    set(this.glassDepth, gl.DEPTH_COMPONENT24, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.glassFb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, this.glassNor, 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, this.glassDepth, 0);
+    gl.drawBuffers([gl.NONE, gl.COLOR_ATTACHMENT1]);
   }
 
   /** Uploaded the first time it is drawn. */
@@ -134,11 +150,13 @@ export class PropPass {
    */
   draw(scene: PropScene | null, c: CameraBasis, w: number, h: number, sun: readonly number[], centre: readonly number[]): void {
     this.on = !!scene?.draws.length;
+    this.glassOn = this.on && !!scene?.glass?.length;
     if (!scene || !this.on) return;
     const gl = this.gl;
     this.resize(w, h);
     // Looked up first: a new mesh binds buffers of its own.
-    const list = scene.draws.map((d) => ({ m: this.mesh(d.shape), model: d.model }));
+    const ready = (draws: PropDraw[]) => draws.map((d) => ({ m: this.mesh(d.shape), model: d.model }));
+    const list = ready(scene.draws), glass = ready(scene.glass ?? []);
 
     // The main pass's rays, as a projection (render.frag, main).
     const a = (2 * c.fov * h) / w, b = 2 * c.fov;
@@ -164,8 +182,8 @@ export class PropPass {
     const half = (q: number[], bias = 0) => [q[0]! / 2, q[1]! / 2, q[2]! / 2, q[3]! / 2 + 0.5 - bias];
     this.toSun = columns(half(rows[0]!), half(rows[1]!), half(rows[2]!, 0.0006), [0, 0, 0, 1]);
 
-    const all = () => {
-      for (const { m, model } of list) {
+    const all = (these = list) => {
+      for (const { m, model } of these) {
         this.prog.m4("uModel", model);
         gl.bindVertexArray(m.vao);
         gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_INT, 0);
@@ -190,6 +208,12 @@ export class PropPass {
     this.prog.m4("uClip", eye);
     all();
 
+    if (this.glassOn) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.glassFb);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      all(glass);
+    }
+
     gl.disable(gl.DEPTH_TEST);
     gl.bindVertexArray(this.screenVao);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -203,7 +227,10 @@ export class PropPass {
     prog.tex("uPropNor", 5, this.nor);
     prog.tex("uPropDepth", 6, this.depth);
     prog.tex("uPropSun", 7, this.sun);
+    prog.tex("uGlassNor", 8, this.glassNor);
+    prog.tex("uGlassDepth", 9, this.glassDepth);
     prog.f("uPropOn", this.on ? 1 : 0);
+    prog.f("uGlassOn", this.glassOn ? 1 : 0);
     if (!scene || !this.on) return;
     prog.f2("uPropNF", NEAR, FAR);
     prog.m4("uPropToSun", this.toSun);

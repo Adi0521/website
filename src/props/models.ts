@@ -5,16 +5,21 @@
  * scaled down onto the beach by sprites.ts. A sprite is one still piece plus
  * any moving ones; `pose` places the moving ones at time `t`, which only runs
  * while the bird is near. `t` = 0 is how it rests before anyone has come by.
+ * `lift` is for what is thrown in the air: 1 up, 0 on the sand. It rises when
+ * the bird comes and falls, properly, when it goes.
  *
  * To add one: a new key here, matching the project's slug or milestone's id.
  */
 
-import { at, ball, box, cyl, join, matrix, ring, rod, sheet, slab, tube, type Mat, type Shape, type V3 } from "./shape";
+import { at, ball, blob, box, cyl, join, matrix, multiply, ring, rod, sheet, slab, tube, type Mat, type Shape, type V3 } from "./shape";
+import { fromSign } from "./place";
 
 export interface Sprite {
   still?: Shape;
   moving?: Shape[];
-  pose?: (t: number) => Mat[];
+  pose?: (t: number, lift: number, steer: number) => Mat[];
+  /** Moments it may stop at. Left mid-act, it carries on to the next one. */
+  rests?: (t: number) => boolean;
   /** Radius of its contact with the sand, in its own units. */
   foot: number;
 }
@@ -29,6 +34,8 @@ const smooth = (x: number): number => { const t = min(1, max(0, x)); return t * 
 const loop = (t: number, period: number): number => (((t / period) % 1) + 1) % 1;
 const sides = <T>(f: (s: number) => T): T[] => [-1, 1].map(f);
 const range = <T>(n: number, f: (i: number) => T): T[] => Array.from({ length: n }, (_, i) => f(i));
+/** Rests once every `period` seconds. */
+const every = (period: number) => (t: number): boolean => loop(t, period) < 0.04;
 /** Out of sight, for a piece that is not there just now. */
 const GONE = matrix([0, -9, 0], undefined, 0.001);
 
@@ -59,7 +66,8 @@ const computer = (i: number): Shape => join(
 );
 
 export const SPRITES: Record<string, () => Sprite> = {
-  // A cat watching a price line.
+  // A cat by a price line. It watches a while, walks round the sign, has a
+  // scratch, and settles down to watch again.
   kalshi() {
     const line: V3[] = [0.75, 0.6, 0.68, 0.42, 0.52, 0.3, 0.36, 0.14].map((y, i) => [-0.4 + i * 0.114, 0.26 - y * 0.52, 0.05]);
     const c = 0x34323c;
@@ -68,24 +76,142 @@ export const SPRITES: Record<string, () => Sprite> = {
       range(3, (i) => rod([-0.43, -0.16 + i * 0.16, 0.041], [0.43, -0.16 + i * 0.16, 0.041], 0.004, 0x4a5b7c)),
       tube(line, 0.017, MINT, { glow: true, sharp: true }),
     );
+    const leg = join(rod([0, 0, 0], [0, -0.3, 0], 0.05, c), ball(1, c, { p: [0, -0.31, 0.03], s: [0.058, 0.04, 0.08] }));
+    const collar = join(ring(0.13, 0.026, RED, { r: [PI / 2, 0, 0] }), ball(0.032, YELLOW, { p: [0, -0.02, 0.15] }));
+    // Round the sign and back, by equal steps.
+    const corners = ([[-0.52, 0.15], [-0.32, 0.29], [0.02, 0.31], [0.4, 0.31], [0.52, 0.1], [0.4, -0.16], [0, -0.2], [-0.42, -0.18], [-0.66, -0.04]] as const).map(([x, z]) => fromSign(x, z));
+    const n = corners.length, fine: [number, number][] = [];
+    for (let i = 0; i < n * 16; i++) {
+      const k = Math.floor(i / 16), u = (i % 16) / 16;
+      const q = [-1, 0, 1, 2].map((o) => corners[(k + o + n) % n]!);
+      fine.push([0, 1].map((a) => 0.5 * (2 * q[1]![a]! + (q[2]![a]! - q[0]![a]!) * u + (2 * q[0]![a]! - 5 * q[1]![a]! + 4 * q[2]![a]! - q[3]![a]!) * u * u + (3 * q[1]![a]! - q[0]![a]! - 3 * q[2]![a]! + q[3]![a]!) * u ** 3)) as [number, number]);
+    }
+    const run = [0];
+    for (let i = 0; i < fine.length; i++) { const a = fine[i]!, b = fine[(i + 1) % fine.length]!; run.push(run[i]! + Math.hypot(b[0] - a[0], b[1] - a[1])); }
+    const total = run[run.length - 1]!;
+    const along = (d: number): [number, number] => {
+      const w = ((d % total) + total) % total;
+      const i = max(0, run.findIndex((r) => r > w) - 1), a = fine[i]!, b = fine[(i + 1) % fine.length]!, u = (w - run[i]!) / (run[i + 1]! - run[i]!);
+      return [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u];
+    };
+    const heading = (d: number) => { const a = along(d - 0.12), b = along(d + 0.12); return Math.atan2(b[0] - a[0], b[1] - a[1]); };
+    const turnTo = (a: number, b: number, u: number) => a + Math.atan2(sin(b - a), cos(b - a)) * u;
+    const SEAT = 0.5, UP = 9, SET_OFF = 10, HOME = 20.5, ITCH = 24, DONE = 27.5, ALL = 32;
     return {
       foot: 0.42,
-      still: join(
-        ball(1, c, { p: [-0.42, 0.27, 0.15], s: [0.24, 0.28, 0.25] }),
-        ring(0.145, 0.026, RED, { p: [-0.42, 0.48, 0.18], r: [PI / 2 + 0.15, 0, 0] }),
-        ball(0.032, YELLOW, { p: [-0.36, 0.45, 0.33] }),
-        sides((s) => ball(1, c, { p: [-0.36 + s * 0.09, 0.05, 0.36], s: [0.065, 0.055, 0.1] })),
-      ),
-      moving: [panel, catHead(), ball(0.036, 0xffffff, { glow: true }), tube([[0, 0, 0], [-0.16, 0.02, 0.04], [-0.26, 0.1, 0.02], [-0.25, 0.24, 0]], 0.042, c)],
+      moving: [panel, ball(0.036, 0xffffff, { glow: true }), ball(1, c, { s: [0.2, 0.19, 0.3] }), catHead(), collar, leg, leg, leg, leg,
+        tube([[0, 0, 0], [0, 0.03, -0.16], [0, 0.14, -0.26], [0, 0.3, -0.25]], 0.04, c)],
+      rests: (t) => { const u = t % ALL; return u < UP - 0.5 || u > DONE + 0.5; },
       pose(t) {
-        const bob: V3 = [0.3, 0.98 + sin(t * 1.5) * 0.04, -0.22], r: V3 = [0, -0.22, 0.03 + sin(t * 1.1) * 0.03];
-        const u = loop(t, 4) * 7, k = min(6, Math.floor(u)), a = line[k]!, b = line[k + 1]!, f = u - k;
+        const bob: V3 = [0.36, 0.98 + sin(t * 1.5) * 0.04, -0.22];
+        const q = matrix(bob, [0, -0.22, 0.03 + sin(t * 1.1) * 0.03]);
+        // The dot runs along the line, shrinks away, and starts over.
+        const r = loop(t, 5), k = min(6.999, smooth(r / 0.8) * 7), i = Math.floor(k), a = line[i]!, b = line[i + 1]!, f = k - i;
         const dot: V3 = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, 0.062];
-        const q = matrix(bob, r);
-        const at3 = (i: number) => q[i]! * dot[0] + q[4 + i]! * dot[1] + q[8 + i]! * dot[2] + q[12 + i]!;
-        // Its head follows the dot along.
-        return [q, matrix([-0.42, 0.65, 0.2], [-0.12 - dot[1] * 0.5, 0.65 + dot[0] * 0.7, 0]), matrix([at3(0), at3(1), at3(2)]),
-          matrix([-0.55, 0.07, 0], [0, sin(t * 2.2) * 0.25, 0])];
+        const seen = smooth(r / 0.06) * (1 - smooth((r - 0.88) / 0.07));
+        // Its eyes are slower than the dot, and drift back while it is gone.
+        const gaze = smooth(r / 0.8) * (1 - smooth((r - 0.84) / 0.16));
+
+        const u = t % ALL;
+        const stand = smooth((u - UP) / 1) * (1 - smooth((u - HOME) / 1));
+        const d = total * min(1, max(0, (u - SET_OFF) / (HOME - SET_OFF)));
+        const walking = smooth((u - SET_OFF) / 0.4) * (1 - smooth((u - HOME + 0.4) / 0.4));
+        const [x, z] = along(d);
+        const yaw = u < SET_OFF ? turnTo(SEAT, heading(0.01), smooth((u - UP) / 1))
+          : u < HOME ? heading(d) : turnTo(heading(0.01), SEAT, smooth((u - HOME) / 1));
+        const itch = smooth((u - ITCH) / 0.4) * (1 - smooth((u - DONE + 0.4) / 0.4));
+        const rub = sin(t * 26) * itch;
+        const cat = matrix([x, 0, z], [0, yaw, itch * 0.1], 0.9);
+        const on = (p: V3, e: V3 = [0, 0, 0], s?: V3) => multiply(cat, matrix(p, e, s));
+        const mix = (v: number, w: number) => v + (w - v) * stand;
+        const pace = d * 5.2, bounce = abs(sin(pace)) * 0.012 * walking;
+        // Sat, it looks up at the panel; now and then, about.
+        const about = smooth(sin(t * 0.55) * 4 - 2.6) * (1 - stand) * (1 - itch);
+        const look = (1 - stand) * (1 - itch);
+        const step = (o: number) => sin(pace + o) * 0.5 * walking;
+        return [q, seen > 0.02 ? multiply(q, matrix(dot, undefined, seen)) : GONE,
+          on([0, mix(0.27, 0.37) + bounce, mix(-0.03, 0)], [mix(-0.95, 0), 0, 0]),
+          on([itch * 0.05, mix(0.62, 0.6) + bounce, mix(0.12, 0.36)],
+            [look * (-0.16 - gaze * 0.2 + about * 0.25) + itch * 0.15, look * (0.62 + gaze * 0.28) * (1 - about) - about * 0.5, -itch * 0.45 + rub * 0.04]),
+          on([itch * 0.02, mix(0.47, 0.49) + bounce, mix(0.1, 0.25)], [mix(0.25, 0.9), 0, 0]),
+          on([-0.09, mix(0.33, 0.34), mix(0.13, 0.17)], [step(0), 0, 0]), on([0.09, mix(0.33, 0.34), mix(0.13, 0.17)], [step(PI), 0, 0]),
+          on([-0.13, mix(0.07, 0.34), mix(-0.06, -0.17)], [mix(-1.5, 0) + step(PI), 0, 0], [1, mix(0.62, 1), 1]),
+          itch > 0.01
+            ? on([0.15, 0.07 + itch * 0.2, -0.06 + itch * 0.02], [-1.5 - itch * 1.0 + rub * 0.22, 0, itch * 0.25], [1, 0.62 + itch * 0.3, 1])
+            : on([0.13, mix(0.07, 0.34), mix(-0.06, -0.17)], [mix(-1.5, 0) + step(0), 0, 0], [1, mix(0.62, 1), 1]),
+          on([0, mix(0.08, 0.42) + bounce, mix(-0.2, -0.27)], [mix(-0.25, 0.15), mix(0.9, 0) + sin(t * 2) * 0.22, 0])];
+      },
+    };
+  },
+
+  // A robot scientist, looking over a protein: no, no, yes.
+  "protein-prediction"() {
+    const coil: V3[] = range(26, (i) => [cos(i * 0.75) * 0.1, i * 0.018, sin(i * 0.75) * 0.1]);
+    const face = (y: number): Shape[] => sides((s) => ball(1, 0x9ff5e6, { glow: true, p: [s * 0.08, y, 0.205], s: [0.036, 0.045, 0.02] }));
+    const lamp = (c: number) => ball(0.062, c, { glow: true, p: [0, 0.42, 0] });
+    const sheetOf = (mark: Shape) => join(box(0.24, 0.3, 0.025, WHITE), range(2, (i) => rod([-0.07, 0.09 - i * 0.04, 0.016], [0.05 + i * 0.02, 0.09 - i * 0.04, 0.016], 0.006, GREY)), mark);
+    return {
+      foot: 0.3,
+      still: join(
+        box(0.52, 0.42, 0.36, WHITE, { p: [0, 0.4, 0], round: 0.3 }), ball(0.035, YELLOW, { p: [-0.16, 0.52, 0.18] }),
+        sides((s) => cyl(0.09, 0.115, 0.22, GREY, { p: [s * 0.14, 0.1, 0.02] })),
+        tube([[0.26, 0.48, 0], [0.42, 0.4, 0.14], [0.45, 0.5, 0.28]], 0.048, GREY), cyl(0.15, 0.12, 0.035, TEAL, { p: [0.46, 0.55, 0.3] }),
+      ),
+      moving: [
+        join(box(0.46, 0.36, 0.36, TEAL, { round: 0.32 }), box(0.36, 0.22, 0.04, NAVY, { p: [0, 0.01, 0.18], round: 0.4 }), face(0.01), rod([0, 0.18, 0], [0, 0.36, 0], 0.016, GREY)),
+        lamp(0x8a9299), lamp(0x63d471), lamp(0xff5a48),
+        join(tube(coil, 0.034, PINK), ball(0.045, PURPLE, { p: coil[0] }), ball(0.045, YELLOW, { p: coil[25] })),
+        // Its arm and magnifier, from the shoulder.
+        join(tube([[0, 0, 0], [-0.17, -0.02, 0.12], [-0.12, 0.13, 0.28]], 0.048, GREY), rod([-0.12, 0.1, 0.29], [-0.12, 0.2, 0.3], 0.026, WOOD), ring(0.125, 0.024, YELLOW, { p: [-0.12, 0.34, 0.31] }), ball(1, 0xcfe9f0, { gloss: true, p: [-0.12, 0.34, 0.31], s: [0.11, 0.11, 0.015] })),
+        sheetOf(tube([[-0.06, -0.05, 0.02], [-0.015, -0.1, 0.02], [0.07, 0.01, 0.02]], 0.015, GREEN, { sharp: true })),
+        sheetOf(join(rod([-0.05, -0.1, 0.02], [0.05, 0, 0.02], 0.015, RED), rod([0.05, -0.1, 0.02], [-0.05, 0, 0.02], 0.015, RED))),
+      ],
+      rests: every(5),
+      pose(t) {
+        const n = Math.floor(t / 5), u = loop(t, 5), good = n % 3 === 2;
+        const peer = smooth(u / 0.14) * (1 - smooth((u - 0.5) / 0.1));
+        const told = smooth((u - 0.6) / 0.04) * (1 - smooth((u - 0.94) / 0.05));
+        const nod = told * sin((u - 0.6) * 62) * (1 - smooth((u - 0.8) / 0.1));
+        // Each try it folds up a little differently; the good one, tightly.
+        const fold = good ? 0.82 : 1.05 + 0.12 * (n % 3);
+        const wob = 1 + 0.1 * sin(t * 3) * peer;
+        const head = matrix([0, 0.86, 0], [(good ? nod * 0.22 : 0) + peer * 0.18, peer * 0.6 + (good ? 0 : nod * 0.4), peer * -0.08]);
+        const pad = matrix([0, 0.42 - (1 - told) * 0.02, 0.21 - (1 - told) * 0.1], [-0.1, 0, 0.04], 0.3 + told * 0.7);
+        return [head, told ? GONE : head, told && good ? head : GONE, told && !good ? head : GONE,
+          matrix([0.46, 0.58, 0.3], [0, t * 1.3, (fold - 0.9) * 0.4], [1 / fold, fold * wob, 1 / fold]),
+          matrix([-0.27, 0.48, 0], [0, peer * 1.25, peer * -0.05], [1, 1, 1 + peer * 0.25]),
+          told && good ? pad : GONE, told && !good ? pad : GONE];
+      },
+    };
+  },
+
+  // A phone with the live map on it: the sweep goes round, and finds people.
+  manhunt() {
+    const tilt = matrix([0, 0.55, 0], [-0.16, -0.05, 0.05]);
+    const line = (a: V3, b: V3) => rod(a, b, 0.011, 0x3d6076);
+    const wedge = range(9, (i): [number, number] => [cos(1.0 * (i / 8)) * 0.225, sin(1.0 * (i / 8)) * 0.225]);
+    const pin = (c: number) => join(ball(0.036, c, { glow: true }), cyl(0, 0.022, 0.05, c, { glow: true, p: [0, -0.035, 0], r: [PI, 0, 0] }));
+    const runner = (t: number, o: number): [number, number] => [0.17 * sin(t * 0.62 + o) + 0.04 * sin(t * 1.7 + o), 0.26 * sin(t * 0.47 + o * 2.1)];
+    return {
+      foot: 0.36,
+      still: join(
+        at(join(
+          box(0.64, 1.16, 0.1, DARK, { round: 0.45 }), box(0.56, 1.02, 0.02, 0x1c2f3d, { p: [0, 0, 0.045], round: 0.3 }),
+          line([-0.26, 0.3, 0.052], [0.26, 0.2, 0.052]), line([-0.26, -0.26, 0.052], [0.26, -0.14, 0.052]), line([-0.1, 0.48, 0.052], [-0.06, -0.48, 0.052]), line([0.16, 0.48, 0.052], [0.12, -0.48, 0.052]),
+          box(0.13, 0.12, 0.012, 0x2f6b4f, { p: [-0.18, 0.4, 0.052] }), box(0.09, 0.2, 0.012, 0x2f6b4f, { p: [0.21, -0.34, 0.052] }),
+          [0.11, 0.225].map((r) => ring(r, 0.006, MINT, { glow: true, p: [0, 0, 0.056] })), ball(0.022, 0xffffff, { glow: true, p: [0, 0, 0.062] }),
+          box(0.14, 0.022, 0.014, 0x3a3638, { p: [0, 0.535, 0.05] }),
+        ), [0, 0.55, 0], [-0.16, -0.05, 0.05]),
+        ball(1, 0xd3c299, { sand: true, p: [0, -0.02, 0.03], s: [0.46, 0.09, 0.22] }),
+      ),
+      moving: [slab([[0, 0], ...wedge], 0.006, 0x2f8a66, { glow: true, bevel: 0.002 }), pin(RED), pin(YELLOW), pin(YELLOW), ring(0.05, 0.008, RED, { glow: true })],
+      pose(t) {
+        const a = -t * 1.7, on = (x: number, y: number, z: number, s = 1, r = 0) => multiply(tilt, matrix([x, y, z], [0, 0, r], s));
+        const dots = [0, 2.2, 4.1].map((o) => runner(t, o));
+        // Each flares as the sweep crosses it, then fades back.
+        const lit = ([x, y]: [number, number]) => { const b = Math.atan2(y, x) - (a + 1); return 0.7 + 0.6 * Math.exp(-1.5 * ((((-b % (2 * PI)) + 2 * PI) % (2 * PI)))) * 1; };
+        const p = loop(t, 1.4);
+        return [on(0, 0, 0.056, 1, a), ...dots.map((d) => on(d[0], d[1] + 0.03, 0.085, lit(d))), on(dots[0]![0], dots[0]![1] - 0.01, 0.066, 0.5 + p * 1.1)];
       },
     };
   },
@@ -132,6 +258,7 @@ export const SPRITES: Record<string, () => Sprite> = {
     return {
       foot: 0.55,
       moving: [body, open, shut, needle, ouch],
+      rests: every(3.6),
       pose(t) {
         const u = loop(t + 1.2, 3.6);
         // In it goes; it flinches; out again.
@@ -159,6 +286,7 @@ export const SPRITES: Record<string, () => Sprite> = {
       foot: 0.45,
       still: join(tube(wire, 0.017, YELLOW, { closed: true }), dots.map((p, i) => ball(0.058, col[i]!, { p }))),
       moving: [...range(5, card), ball(0.075, 0xfff2b0, { glow: true })],
+      rests: every(3.5),
       pose(t) {
         const u = loop(t, 3.5) * 5, now = Math.floor(u);
         return [...range(5, (i) => {
@@ -217,6 +345,7 @@ export const SPRITES: Record<string, () => Sprite> = {
       foot: 0.5,
       still: join(at(coin, [-0.45, 0.03, 0.36]), at(coin, [0.42, 0.03, 0.34])),
       moving: [half(0), half(5), ...range(4, () => coin)],
+      rests: every(6),
       pose(t) {
         const u = loop(t + 5.2, 6), open = smooth(u / 0.25) * (1 - smooth((u - 0.9) / 0.1));
         const drop = (k: number, x: number, y: number): Mat => {
@@ -271,10 +400,10 @@ export const SPRITES: Record<string, () => Sprite> = {
         rod([-0.2, 0.6, -0.27], [-0.23, 0.92, -0.33], 0.009, GREY), ball(0.022, YELLOW, { p: [-0.23, 0.93, -0.33] }),
       ),
       moving: [join(cyl(0.088, 0.088, 0.08, DARK), box(0.05, 0.03, 0.03, MINT, { glow: true, p: [0, 0, 0.08] })), wheel, wheel, wheel, wheel],
-      pose: (t) => [matrix([0, 0.7, -0.06], [0, t * 7, 0]), ...range(4, (i) => {
-        const m = matrix([(i % 2 ? 1 : -1) * 0.31, 0.165, i < 2 ? 0.32 : -0.32], [t * CAR_SPIN, 0, PI / 2]);
-        return m;
-      })],
+      pose: (t, _lift, steer) => [matrix([0, 0.7, -0.06], [0, t * 7, 0]), ...range(4, (i) => multiply(
+        matrix([(i % 2 ? 1 : -1) * 0.31, 0.165, i < 2 ? 0.32 : -0.32], [0, i < 2 ? steer : 0, 0]),
+        matrix(undefined, [t * CAR_SPIN, 0, PI / 2]),
+      ))],
     };
   },
 
@@ -289,10 +418,10 @@ export const SPRITES: Record<string, () => Sprite> = {
         sides((s) => ring(0.09, 0.026, 0x25807a, { p: [s * 0.42, 0.37, 0], r: [PI / 2, 0, 0] })),
       ),
       moving: [join(rod([0, 0, 0], [0.26, 0.62, 0], 0.028, WOOD), ball(1, WOOD, { p: [-0.02, -0.03, 0], s: [0.07, 0.045, 0.05] })), ...bits.map(([c, r]) => ball(r, c)), ...range(3, () => ball(0.09, 0xffffff))],
-      pose: (t) => [
+      pose: (t, lift) => [
         matrix([cos(t * 1.8) * 0.14, 0.47, sin(t * 1.8) * 0.14], [0, -t * 1.8 * 0.15, 0]),
         ...bits.map(([, , a], i) => matrix([cos(a + t * 1.1) * 0.19, 0.48 + 0.02 * sin(t * 4 + i * 2), sin(a + t * 1.1) * 0.19], [t, 0, t])),
-        ...range(3, (i) => { const u = loop(t + 1 + i, 3); return matrix([-0.06 + sin(u * 5 + i) * 0.07, 0.56 + u * 0.6, 0], undefined, sin(u * PI) * 0.95 + 0.02); }),
+        ...range(3, (i) => { const u = loop(t + 1 + i, 3); return matrix([-0.06 + sin(u * 5 + i) * 0.07, 0.56 + u * 0.6, 0], undefined, sin(u * PI) * 0.95 * lift + 0.01); }),
       ],
     };
   },
@@ -310,6 +439,7 @@ export const SPRITES: Record<string, () => Sprite> = {
         range(4, (i) => rod([-0.315 + i * 0.21, 0.13, 0.036], [-0.315 + i * 0.21, 0.76, 0.036], 0.004, 0xc9bfa8)),
         sides((s) => ring(0.05, 0.015, GREY, { p: [s * 0.3, 0.95, 0.02], r: [0, PI / 2, 0] })),
       ), undefined, [lean, 0.15, 0]),
+      rests: every(6),
       moving: classes.map(([, , , l], i) => box(0.175, l * 0.14 - 0.02, 0.06, col[i % 5]!, { round: 0.3 })),
       pose(t) {
         const m = matrix(undefined, [lean, 0.15, 0]);
@@ -359,6 +489,7 @@ export const SPRITES: Record<string, () => Sprite> = {
 
   // Dow: a flask, giving off blocks of data that stack up.
   dow() {
+    const heaps: V3[] = [[0.5, 0.065, 0.12], [0.62, 0.065, -0.06], [0.55, 0.19, 0.03]];
     return {
       foot: 0.45,
       still: join(
@@ -366,25 +497,55 @@ export const SPRITES: Record<string, () => Sprite> = {
         ring(0.115, 0.03, 0xb9d6da, { p: [0, 1, 0], r: [PI / 2, 0, 0] }),
       ),
       moving: [box(0.13, 0.13, 0.13, YELLOW), box(0.13, 0.13, 0.13, TEAL), box(0.13, 0.13, 0.13, BLUE)],
-      pose: (t) => range(3, (i) => { const u = loop(t + 1.2 + i * 1.2, 3.6); return matrix([sin(u * 7 + i) * 0.09, 1.0 + u * 0.62, 0], [u * 4 + i, u * 5, 0.3], smooth(u * 6) * (1 - smooth((u - 0.85) / 0.15)) + 0.01); }),
+      pose: (t, lift) => range(3, (i) => {
+        const u = loop(t + 1.2 + i * 1.2, 3.6), up = smooth(lift);
+        // Up and away one after another; with nobody about, a heap on the sand.
+        const size = 1 + (smooth(u * 6) * (1 - smooth((u - 0.85) / 0.15)) - 0.99) * up;
+        const heap = heaps[i]!;
+        return matrix([heap[0] + (sin(u * 7 + i) * 0.09 - heap[0]) * up, heap[1] + (1.0 + u * 0.62 - heap[1]) * lift, heap[2] * (1 - up)], [u * 4 * up, 0.5 + i + u * 5 * up, 0.3 * up], size);
+      }),
     };
   },
 
-  // Engelken Lab: a neuron, with a spike running down it.
+  // Engelken Lab: a brain with a network over it. One neuron fires, and the
+  // spike hops along the wires to the next.
   engelken() {
-    const axon: V3[] = [[0, 0.65, 0], [0.05, 0.45, 0.02], [-0.03, 0.2, 0], [0, -0.05, 0]];
-    const twigs = [[0.3, 0.46], [1.0, 0.5], [2.0, 0.48], [2.8, 0.45], [1.55, 0.42]].map(([a, l]) => {
-      const x = cos(a!), y = sin(a!);
-      return join(tube([[x * 0.12, 0.78 + y * 0.12, 0], [x * 0.3, 0.8 + y * 0.3, 0.04], [x * l! * 1.1, 0.78 + y * l!, -0.02]], 0.036, PINK),
-        tube([[x * 0.28, 0.8 + y * 0.28, 0.04], [x * l! + 0.06, 0.84 + y * l! * 0.85, 0.12]], 0.024, PINK));
-    });
+    const fold = (x: number, y: number, z: number) => {
+      const w = sin(9 * x + 2.2 * sin(6 * z + 1)) + sin(8 * y + 2.4 * sin(5 * x + 7 * z)) + sin(9 * z + 2 * sin(7 * y));
+      const cleft = Math.exp(-((x / 0.07) ** 2)) * smooth((y + 0.35) / 0.4);
+      const squash = 1 / Math.hypot(x / 0.41, y / 0.34, z / 0.46);
+      return squash * (1 + 0.075 * (Math.sqrt(abs(w) + 0.05) - 0.8) - 0.17 * cleft);
+    };
+    const skin = (x: number, y: number, z: number): V3 => {
+      const l = Math.hypot(x, y, z), r = fold(x / l, y / l, z / l) + 0.02;
+      return [x / l * r, y / l * r + 0.66, z / l * r];
+    };
+    const spots = ([[-0.75, 0.5, 0.6], [-0.35, 0.95, 0.35], [-0.3, 0.12, 1], [0.32, 0.55, 0.85], [0.8, 0.75, 0.2], [0.85, -0.05, 0.6], [0.3, -0.25, 0.95], [-0.85, -0.15, 0.6]] as V3[]).map((v) => skin(...v));
+    // Fired in this order; each wire arches off the surface.
+    const path = [0, 1, 3, 4, 5, 6, 2, 7, 0], hop = (k: number, u: number): V3 => {
+      const a = spots[path[k]!]!, b = spots[path[k + 1]!]!, m = [0, 1, 2].map((c) => a[c]! + (b[c]! - a[c]!) * u) as [number, number, number];
+      const up = 1 + 0.42 * sin(u * PI) * Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+      return [m[0] * up, 0.66 + (m[1] - 0.66) * up, m[2] * up];
+    };
     return {
-      foot: 0.2,
-      still: join(ball(0.21, PINK, { p: [0, 0.78, 0] }), twigs, tube(axon, 0.045, PINK), [0.5, 0.32, 0.14].map((y, i) => ball(1, YELLOW, { p: [[0.04, 0.012, -0.025][i]!, y, 0.01], s: [0.078, 0.07, 0.078] }))),
-      moving: [ball(0.1, RED), ball(0.07, 0xfff2b0, { glow: true })],
+      foot: 0.24,
+      still: join(
+        blob(fold, PINK, { p: [0, 0.66, 0] }),
+        ball(1, 0xd9777f, { p: [0, 0.42, -0.24], s: [0.2, 0.13, 0.17] }), rod([0, 0.42, -0.08], [0, 0.12, 0], 0.055, 0xf0b0a8),
+        cyl(0.2, 0.24, 0.09, NAVY, { p: [0, 0.045, 0] }), ring(0.205, 0.018, YELLOW, { p: [0, 0.085, 0], r: [PI / 2, 0, 0] }),
+        range(8, (k) => tube(range(9, (i) => hop(k, i / 8)), 0.0125, YELLOW, { per: 2 })),
+        spots.map((p) => ball(0.047, TEAL, { p })),
+      ),
+      moving: [...spots.map(() => ball(0.06, 0xfff2b0, { glow: true })), ball(0.034, 0xffffff, { glow: true }), ...range(5, () => rod([0, 0.09, 0], [0, 0.15, 0], 0.012, YELLOW, { glow: true }))],
       pose(t) {
-        const u = loop(t, 1.6), beat = 1 + 0.4 * max(0, 1 - u * 5);
-        return [matrix([0, 0.8, 0.145], undefined, beat), u < 0.12 || u > 0.75 ? GONE : matrix([0.02 * sin(u * 9), 0.72 - (u - 0.12) * 1.15, 0.06])];
+        const u = loop(t, 4.8) * 8, k = min(7, Math.floor(u)), f = u - k;
+        const since = (i: number) => ((u - path.indexOf(i)) % 8 + 8) % 8;
+        const from = spots[path[k]!]!, flash = 1 - smooth(f / 0.45);
+        const lean = Math.atan2(from[0], from[1] - 0.66);
+        return [...spots.map((p, i) => { const a = since(i); return a < 1.6 && t > 0 ? matrix(p, undefined, 1.35 - 0.8 * smooth(a / 1.6)) : GONE; }),
+          t > 0 ? matrix(hop(k, smooth(f))) : GONE,
+          // A little burst where it has just fired.
+          ...range(5, (i) => (t > 0 && flash > 0.05 ? matrix(from, [0.5, 0, -lean + (i - 2) * 0.55], [1, 0.75 + 0.5 * (1 - flash), flash]) : GONE))];
       },
     };
   },
@@ -476,13 +637,12 @@ export const SPRITES: Record<string, () => Sprite> = {
       foot: 0.3,
       still: join(ball(1, YELLOW, { p: [0, 0.62, 0], s: [0.17, 0.53, 0.17] }), kernels,
         [0.2, 2.3, 4.4].map((a) => ball(1, GREEN, { p: [cos(a) * 0.17, 0.3, sin(a) * 0.17], r: [sin(a) * 0.35, 0, -cos(a) * 0.35], s: [0.1, 0.38, 0.07] }))),
-      moving: [join(ball(0.2, WHITE), patches), join(cyl(0.2, 0.25, 0.06, 0xe8622a), ring(0.15, 0.012, PALE, { p: [0, 0.032, 0], r: [PI / 2, 0, 0] }))],
-      pose(t) {
-        const hop = abs(sin(t * 2.4)), a = t * 1.3 + 2.6;
-        // The frisbee lies in the sand until the bird turns up, then circles.
-        const up = smooth(t / 0.8);
-        return [matrix([0.5, 0.2 + hop * 0.35, 0.25], [t * 2, 0, t]),
-          matrix([-0.5 + up * (0.5 + cos(a) * 0.6), 0.06 + up * (0.95 + 0.1 * sin(t * 2)), 0.28 + up * (sin(a) * 0.4 - 0.28)], [0.3 * (1 - up) + 0.15 * up, t * 9, 0.2])];
+      moving: [join(ball(0.2, WHITE), patches), join(cyl(0.18, 0.23, 0.055, 0xe8622a), ring(0.15, 0.012, PALE, { p: [0, 0.032, 0], r: [PI / 2, 0, 0] }))],
+      pose(t, lift) {
+        const hop = abs(sin(t * 2.4)), a = t * 1.3 + 2.6, up = smooth(lift);
+        return [matrix([0.5, 0.2 + hop * 0.35 * lift, 0.25], [t * 2, 0, t]),
+          // Circling overhead; with nobody watching, it glides down flat on the sand.
+          matrix([-0.46 + (cos(a) * 0.62 + 0.46) * up, 0.05 + (0.97 + 0.1 * sin(t * 2)) * lift, 0.34 + (sin(a) * 0.36 - 0.1) * up], [0.2 * up, t * 9, 0.22 * up])];
       },
     };
   },
@@ -503,5 +663,5 @@ export const SPRITES: Record<string, () => Sprite> = {
   },
 };
 
-/** Wheel turn, radians a second, at the speed sprites.ts drives the car. */
+/** Wheel turn, in radians for each second of the car's clock. */
 export const CAR_SPIN = 9;

@@ -15,21 +15,25 @@
 
 import type { Beach } from "../beach";
 import { HeroName, DEFAULT_HERO } from "./hero";
+import { CASTLE_Z, NameCastle } from "./castle";
 import { FootprintTrail, DEFAULT_TRAIL } from "./trail";
 import { SignPosts } from "./sign";
 import { MILESTONES } from "./milestones";
 import { beachHeight } from "../sand/params";
 import { DEFAULT_SCROLL } from "../scroll";
 import { DEFAULT_CAMERA } from "../beach";
-import { AT_PLOT, WALK, WALK_SIGNS, printCentre } from "./layout";
+import { AT_PLOT, LETTER, WALK, WALK_SIGNS, pageOf, printCentre } from "./layout";
 import { Walker, openingDistance } from "./walker";
 import { SpriteYard } from "../props/sprites";
 
 export class AboutStations {
   private readonly hero: HeroName;
+  /** What carries the name in the walking layout instead. */
+  private readonly castle: NameCastle | null = null;
   private readonly trail: FootprintTrail;
   private readonly signs: SignPosts;
   private lastFrame = performance.now();
+  private lastDraw = performance.now();
   /** The scroll being read, or -1; and whether it is on its way back. */
   private reading = -1;
   private closing = false;
@@ -67,7 +71,8 @@ export class AboutStations {
     // Installed for the life of the session and goes quiet when About is not
     // mounted. Installing and removing it per navigation would let the renderer
     // read a prop from a station already torn down, one frame later.
-    beach.textProp = () => (this.hero.ready ? this.hero.prop() : null);
+    if (WALK) this.castle = new NameCastle(beach.gl);
+    beach.textProp = () => (this.castle ? this.castle.prop() : this.hero.ready ? this.hero.prop() : null);
 
     // The trail does not depend on the DOM, so it is built once. It presses
     // only while About is mounted: off About the prints are left to the wind,
@@ -90,7 +95,11 @@ export class AboutStations {
       this.sprites = new SpriteYard((z) => beachHeight(z, beach.config.water));
       beach.props = () => {
         const [x, , z] = beach.camera.target;
-        return this.sprites!.scene(x, z, this.signs.near(x, z)?.signs ?? []);
+        const scene = this.sprites!.scene(x, z, this.signs.near(x, z)?.signs ?? []);
+        const now = performance.now(), dt = Math.min(0.1, (now - this.lastDraw) / 1000);
+        this.lastDraw = now;
+        if (Math.abs(x) < CASTLE_SEEN) scene.draws.push(...this.castle!.draws(this.signs.set?.signs[LETTER], dt));
+        return scene;
       };
       // The bird's own prints come first; the car's tracks fill the gaps.
       const prints = beach.footStamp;
@@ -178,6 +187,9 @@ export class AboutStations {
     addEventListener("keydown", onKey);
     const onClose = () => { this.closing = true; };
     close?.addEventListener("click", onClose);
+    const letter = container.querySelector<HTMLElement>("[data-letter]");
+    const onLetter = () => this.openSign(LETTER);
+    letter?.addEventListener("click", onLetter);
     // The keyboard path through the timeline: each milestone is a button.
     // Focus brings its sign into view and presses its prints as a hover
     // would; Enter (a click) opens its scroll; Escape closes it.
@@ -211,6 +223,7 @@ export class AboutStations {
       removeEventListener("scroll", leave);
       removeEventListener("keydown", onKey);
       close?.removeEventListener("click", onClose);
+      letter?.removeEventListener("click", onLetter);
       offs.forEach((off) => off());
     };
 
@@ -226,7 +239,7 @@ export class AboutStations {
 
   /** Opens sign `i` — in the walking layout, once the avatar has walked up. */
   private openSign(i: number): void {
-    if (!this.walker) return this.openScroll(i);
+    if (!this.walker || i === LETTER) return this.openScroll(i);
     this.walker.goToSign(i, () => this.openScroll(i));
   }
 
@@ -256,8 +269,9 @@ export class AboutStations {
   private showReading(i: number): void {
     const ui = this.ui;
     if (!ui) return;
-    const page = WALK_SIGNS[i]?.scroll;
+    const page = pageOf(i);
     ui.map.hidden = !!page;
+    document.documentElement.toggleAttribute("data-reading", !!page);
     ui.close.hidden = !page;
     // The ink is only pixels, so the words go in the document too (§12). The
     // milestones' are there already, as their buttons' descriptions.
@@ -316,7 +330,7 @@ export class AboutStations {
   /**
    * The hovered (or focused) milestone, eased: its prints sink to a fresh
    * depth, its sign's paint catches the light, and its scroll gives a small
-   * half-unroll to say it opens. Everything else eases back.
+   * half-unroll (its cork, a small lift) to say it opens. Everything else eases back.
    */
   private stepHover(dt: number): void {
     if (!this.beach.pointer.inside) this.hoverPrint = this.hoverBoard = -1;
@@ -334,13 +348,13 @@ export class AboutStations {
       if (!s) continue;
       s.hot += (want - s.hot) * k;
       // The tease, on every sign but the one being read.
-      if (at !== this.reading) s.scrollTarget = want ? 0.3 : 0;
+      if (at !== this.reading) s.scrollTarget = want ? (s.kind ? 0.07 : 0.3) : 0;
     }
     signs?.forEach((s, i) => {
       if (s.milestone >= 0 || !s.scroll) return;
       const want = this.reading < 0 && (i === this.hoverBoard || i === at) ? 1 : 0;
       s.hot += (want - s.hot) * k;
-      if (i !== this.reading) s.scrollTarget = want ? 0.3 : 0;
+      if (i !== this.reading) s.scrollTarget = want ? (s.kind ? 0.07 : 0.3) : 0;
     });
   }
 
@@ -353,7 +367,7 @@ export class AboutStations {
     const i = this.reading;
     if (i < 0) return;
     if (!this.closing) {
-      if (this.signs.openness(i) > 0.75) this.beach.zoomTarget = 1;
+      if (this.signs.readable(i)) this.beach.zoomTarget = 1;
       return;
     }
     this.beach.zoomTarget = 0;
@@ -403,6 +417,7 @@ export class AboutStations {
       this.beach.resetZoom();
     }
     this.next = -1;
+    document.documentElement.removeAttribute("data-reading");
     this.ui = null;
     this.live = false;
     this.el = null;
@@ -429,7 +444,12 @@ export class AboutStations {
     // The signs have no layout dependency, only a font one, so they are
     // simply rebuilt whenever the name is (and again when their face loads).
     this.signs.build(this.signEl, MILESTONES, (z) => beachHeight(z, water));
-    if (this.hero.build(this.el, sand, water.seaLevel, aimX(DEFAULT_HERO.z), roomAt(DEFAULT_HERO.z))) this.pending = false;
+    if (this.castle) {
+      const letter = this.signs.set?.signs[LETTER];
+      if (!this.castle.build(this.el, water.seaLevel, aimX(CASTLE_Z), roomAt(CASTLE_Z)) || !letter) return;
+      this.castle.placeLetter(letter);
+      this.pending = false;
+    } else if (this.hero.build(this.el, sand, water.seaLevel, aimX(DEFAULT_HERO.z), roomAt(DEFAULT_HERO.z))) this.pending = false;
   }
 
   /**
@@ -458,12 +478,14 @@ export class AboutStations {
 
   /** Diagnostics for the smoke test. */
   get state(): { ready: boolean; label: string } {
-    return { ready: this.hero.ready, label: this.hero.label };
+    const name = this.castle ?? this.hero;
+    return { ready: name.ready, label: name.label };
   }
 
   dispose(): void {
     this.unbind();
     this.hero.dispose();
+    this.castle?.dispose();
     this.trail.dispose();
     this.signs.dispose();
     this.beach.textProp = null;
@@ -473,6 +495,9 @@ export class AboutStations {
     this.beach.maskStamp = null;
   }
 }
+
+/** The sandcastle is out of view from further along the beach than this. */
+const CASTLE_SEEN = 7;
 
 /** Width of beach the opening view shows at depth `z`, less a margin. */
 function roomAt(z: number): number {

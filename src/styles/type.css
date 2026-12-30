@@ -2,7 +2,8 @@
    Display  Mattone       Collletttivo   OFL
    Body     Hanken Grotesk Google Fonts  OFL
    Mono     Sligoil       Velvetyne      OFL
-   Signs    Caveat Brush  Google Fonts   OFL  (canvas only, see about/sign.ts) */
+   Signs    Caveat Brush  Google Fonts   OFL  (canvas only, see about/sign.ts)
+   Castle   Lilita One    Google Fonts   OFL  (the name, see about/castle.ts) */
 
 @font-face{
   font-family:"Mattone"; src:url("/fonts/Mattone-Regular.woff2") format("woff2");
@@ -21,6 +22,10 @@
   font-weight:400; font-display:swap;
 }
 @font-face{
+  font-family:"LilitaOne"; src:url("/fonts/LilitaOne-Regular.woff2") format("woff2");
+  font-weight:400; font-display:swap;
+}
+@font-face{
   font-family:"Sligoil"; src:url("/fonts/Sligoil-Micro.woff2") format("woff2");
   font-weight:400; font-display:swap;
 }
@@ -28,6 +33,7 @@
 :root{
   --display:"Mattone", ui-sans-serif, system-ui, sans-serif;
   --body:"HankenGrotesk", ui-sans-serif, system-ui, sans-serif;
+  --castle:"LilitaOne", var(--display);
   --mono:"Sligoil", ui-monospace, "SF Mono", Menlo, monospace;
 }
 
