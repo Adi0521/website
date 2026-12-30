@@ -30,6 +30,11 @@ uniform vec4  uSignUV[MAX_SIGNS];
 uniform float uSignPx[MAX_SIGNS];
 /** 0..1: this sign's footprints are hovered — the sun catches its paint. */
 uniform float uSignHot[MAX_SIGNS];
+/** x: 1 for a clay sign, whose timber is drawn with the sprites (props/signs.ts)
+ *  so only its scroll and its words are ours; yz: where its posts stand along
+ *  its board, and w across it. */
+uniform vec4  uSignClay[MAX_SIGNS];
+uniform vec3  uSignInk[MAX_SIGNS];
 
 // ── The scroll on each milestone sign ──────────────────────────────────────
 //
@@ -148,6 +153,7 @@ bool signHit(vec3 ro, vec3 rd, float maxT, out float tOut, out vec3 nOut, out fl
   for(int i=0;i<MAX_SIGNS;i++){
     if(i >= uSignCount) break;
     vec3 o = signLocal(i, ro), d = signDir(i, rd);
+    if(uSignClay[i].x < 0.5){
     vec3 bc, be, pc, pe; signBoxes(i, bc, be, pc, pe);
     float tb, tp; vec3 nb, np;
     bool hb = signBox(o, d, bc, be, tb, nb);
@@ -155,6 +161,7 @@ bool signHit(vec3 ro, vec3 rd, float maxT, out float tOut, out vec3 nOut, out fl
     bool hp = signBox(o, d, pc, pe, tp, np);
     if(hb && tb < tOut){ tOut = tb; nOut = signWorldDir(i, nb); part = 0.0; idx = i; any = true; }
     if(hp && tp < tOut){ tOut = tp; nOut = signWorldDir(i, np); part = 1.0; idx = i; any = true; }
+    }
 
     if(uScroll[i].x == 0.0) continue;
     ScrollShape k = scrollShape(i);
@@ -185,8 +192,11 @@ float xCylSD(vec3 p, vec2 axisYZ, float x0, float x1, float r){
   return min(max(d.x, d.y), 0.0) + length(max(d, 0.0));
 }
 float signSD(int i, vec3 lp){
-  vec3 bc, be, pc, pe; signBoxes(i, bc, be, pc, pe);
-  float d = min(signBoxSD(lp, bc, be), signBoxSD(lp, pc, pe));
+  float d = 1.0e3;
+  if(uSignClay[i].x < 0.5){
+    vec3 bc, be, pc, pe; signBoxes(i, bc, be, pc, pe);
+    d = min(signBoxSD(lp, bc, be), signBoxSD(lp, pc, pe));
+  }
   if(uScroll[i].x != 0.0){
     ScrollShape k = scrollShape(i);
     d = min(d, xCylSD(lp, vec2(k.yr, k.z0), k.xc - k.hw, k.xc + k.hw, k.rr));
@@ -198,6 +208,7 @@ float signSD(int i, vec3 lp){
 
 /** 0 lit, 1 fully shadowed by sign `i`. */
 float signShadowOne(int i, vec3 p, vec3 L){
+  if(uSignClay[i].x > 0.5 && uScroll[i].x == 0.0) return 0.0;
   vec3 o = signLocal(i, p), d = signDir(i, L);
   vec4 b = uSignBoard[i]; vec3 q = uSignPost[i];
   // Cheap reject: the ray never comes near this sign's bounding sphere,
@@ -239,6 +250,12 @@ float signFoot(vec3 p){
   for(int i=0;i<MAX_SIGNS;i++){
     if(i >= uSignCount) break;
     vec3 lp = signLocal(i, p);
+    vec4 k = uSignClay[i];
+    if(k.x > 0.5){
+      float r = min(length(lp.xz - k.yw), length(lp.xz - k.zw));
+      f = max(f, 1.0 - smoothstep(0.013, 0.07, r));
+      continue;
+    }
     vec3 bc, be, pc, pe; signBoxes(i, bc, be, pc, pe);
     vec2 q = abs(lp.xz - pc.xz) - pe.xz;
     float d = length(max(q,0.0)) + min(max(q.x,q.y),0.0);
@@ -257,6 +274,23 @@ float signLetters(int i, vec3 lp, float t){
   // Capped: the atlas cells are padded, but not by enough for the top mips.
   float lod = clamp(log2(max(wpp/(2.0*b.x/uSignPx[i]), 1e-4)), 0.0, 4.0);
   return textureLod(uSignTex, mix(r.xy, r.zw, uv), lod).r;
+}
+
+/** The words on whichever clay board this point of a sprite is the face of:
+ *  xyz their colour, w how much paint. `hot` is that sign's. */
+vec4 signPainted(vec3 p, vec3 N, float t, out float hot){
+  hot = 0.0;
+  for(int i=0;i<MAX_SIGNS;i++){
+    if(i >= uSignCount) break;
+    if(uSignClay[i].x < 0.5) continue;
+    vec3 lp = signLocal(i, p);
+    if(abs(lp.z - uSignBoard[i].z) > 0.004 || dot(N, uSignN[i]) < 0.7) continue;
+    float m = signLetters(i, lp, t);
+    if(m <= 0.0) continue;
+    hot = uSignHot[i];
+    return vec4(mix(uSignInk[i], uSignInk[i]*vec3(1.1,1.0,0.8), hot), m);
+  }
+  return vec4(0.0);
 }
 
 /**

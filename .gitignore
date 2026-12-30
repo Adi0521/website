@@ -4,3 +4,6 @@ dist
 *.local
 
 private/
+
+# Holds a phone number and email address: never publish it.
+docs/*.pdf

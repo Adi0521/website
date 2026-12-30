@@ -41,6 +41,8 @@ float fbm2(vec2 p){
 #include "common/text.glsl";
 #include "common/sign.glsl";
 #include "common/bird.glsl";
+#include "common/fence.glsl";
+#include "common/prop.glsl";
 
 // the interactive patch travels with the camera, so its uv is relative to
 // uOrigin. the baked layer does not travel — it is locked to the world and
@@ -102,8 +104,13 @@ void main(){
   float t = 0.02, tHit = -1.0, tPrev = t;
   float descent = max(-rd.y, 0.0);
   int budget = int(uSteps);
+  // Nothing behind a sprite is worth marching to.
+  float tProp = propHit(rd);
+  float tStop = tProp > 0.0 ? tProp : 1.0e9;
+  bool stopped = false;
   for(int i=0;i<150;i++){
     if(i >= budget) break;
+    if(t >= tStop){ t = tStop; stopped = true; }
     vec3 p = ro + rd*t;
     if(t > 18.0) break;
     if(p.y > 1.4 && rd.y > 0.0) break;           // ascending, above everything (beach tops out at 1.2)
@@ -120,21 +127,28 @@ void main(){
       tHit = hi;
       break;
     }
+    if(stopped) break;
     tPrev = t;
     // step by how far the ray must travel to lose height d, not by d itself:
     // a grazing ray covers far more ground per unit of height it descends
     t += clamp(d/max(descent, 0.03)*0.8, 0.004 + t*0.004, 0.6);
   }
-  if(tHit < 0.0 && rd.y < 0.0 && t < 18.0) tHit = t;
+  if(tHit < 0.0 && rd.y < 0.0 && t < min(18.0, tStop)) tHit = t;
+  bool gotProp = tProp > 0.0 && (tHit < 0.0 || tHit > tProp);
+  float tBack = gotProp ? tProp : (tHit > 0.0 ? tHit : 1.0e9);
 
   vec3 col;
   float tTex; vec3 nTex;
   float tSign, signPart; vec3 nSign; int signIdx;
-  bool gotSign = signHit(ro, rd, tHit > 0.0 ? tHit : 1.0e9, tSign, nSign, signPart, signIdx);
+  bool gotSign = signHit(ro, rd, tBack, tSign, nSign, signPart, signIdx);
+  float tFence; vec3 nFence, lpFence;
+  bool gotFence = fenceHit(ro, rd, gotSign ? tSign : tBack, tFence, nFence, lpFence);
+  // From here on the fence is just the nearer sign; what differs is its wood.
+  if(gotFence){ gotSign = true; tSign = tFence; }
   // Whichever stands nearer wins: the name's march is cut off at the sign.
-  bool gotTex = textSolid(ro, rd, gotSign ? tSign : (tHit > 0.0 ? tHit : 1.0e9), tTex, nTex);
+  bool gotTex = textSolid(ro, rd, gotSign ? tSign : tBack, tTex, nTex);
 
-  float tNear = gotTex ? tTex : (gotSign ? tSign : (tHit > 0.0 ? tHit : 1.0e9));
+  float tNear = gotTex ? tTex : (gotSign ? tSign : tBack);
   float tBird = birdHit(ro, rd, tNear);
 
   if(tBird > 0.0){
@@ -144,12 +158,14 @@ void main(){
     vec3 q = birdLocal(p);
     birdMap(q);
     float mat = gBMat;
+    vec3 albedo = birdAlbedo(q, mat);
     vec3 N = birdNormal(p);
     float sh = sunShadow(p.xz, p.y, L);
     sh = min(sh, 1.0 - signShadow(p, L));
     sh = min(sh, 1.0 - textShadow(p, L));
     sh = min(sh, 1.0 - birdShadow(p + N*0.006, L));
-    vec3 albedo = birdAlbedo(q, mat);
+    sh = min(sh, 1.0 - fenceShadow(p, L));
+    sh = min(sh, 1.0 - propShadow(p + N*0.006));
     vec3 direct  = SUN_RIM*max(dot(N,L), 0.0)*sh*uExposure/max(sin(uSunEl), 0.10)*0.62;
     vec3 ambient = SAND_SHADOW*(0.45 + 0.55*max(N.y,0.0))*uSky*1.25;
     vec3 bounce  = SAND_LIT*uSky*0.42*(0.35 + 0.65*max(-N.y,0.0));
@@ -197,6 +213,21 @@ void main(){
     col += SUN_RIM*pow(gs,22.0)*pow(nh,7.0)*sh*uSparkle*0.6/(1.0 + tTex*1.6);
     if(uView == 2) col = N*0.5 + 0.5;
     if(uView == 0) col = mix(col, skyCol(rd, L), 1.0 - exp(-tTex*uFog));
+  } else if(gotFence){
+    // ------------------------------------------------- the fence --
+    vec3 p = ro + rd*tFence;
+    vec3 N = nFence;
+    vec3 albedo = fenceAlbedo(lpFence, tFence);
+    float sh = sunShadow(p.xz, p.y, L);
+    sh = min(sh, 1.0 - signShadow(p, L));
+    sh = min(sh, 1.0 - birdShadow(p, L));
+    sh = min(sh, 1.0 - propShadow(p + N*0.006));
+    vec3 direct  = SUN_RIM*max(dot(N,L), 0.0)*sh*uExposure/max(sin(uSunEl), 0.10);
+    vec3 ambient = SAND_SHADOW*(0.40 + 0.60*max(N.y,0.0))*uSky;
+    vec3 bounce  = SAND_LIT*uSky*0.28*(0.35 + 0.65*max(-N.y,0.0));
+    col = albedo*(direct + ambient + bounce);
+    if(uView == 2) col = N*0.5 + 0.5;
+    if(uView == 0) col = mix(col, skyCol(rd, L), 1.0 - exp(-tFence*uFog));
   } else if(gotSign){
     // ------------------------------------------------- the signpost --
     vec3 p = ro + rd*tSign;
@@ -215,7 +246,7 @@ void main(){
     sh = min(sh, 1.0 - (L.y > 0.02 ? signShadowOne(signIdx, p + N*0.004, L) : 0.0));
     sh = min(sh, 1.0 - textShadow(p, L));
     // Not on a scroll: the bird stands right beside the page being read.
-    if(signPart < 1.5) sh = min(sh, 1.0 - birdShadow(p, L));
+    if(signPart < 1.5) sh = min(sh, 1.0 - max(max(birdShadow(p, L), fenceShadow(p, L)), propShadow(p + N*0.006)));
     vec3 direct  = SUN_RIM*ndl*sh*uExposure/max(sin(uSunEl), 0.10);
     vec3 ambient = SAND_SHADOW*(0.40 + 0.60*max(N.y,0.0))*uSky;
     vec3 bounce  = SAND_LIT*uSky*0.28*(0.35 + 0.65*max(-N.y,0.0));
@@ -227,6 +258,36 @@ void main(){
     col += SUN_RIM*paint*uSignHot[signIdx]*0.22*sh;
     if(uView == 2) col = N*0.5 + 0.5;
     if(uView == 0) col = mix(col, skyCol(rd, L), 1.0 - exp(-tSign*uFog));
+  } else if(gotProp){
+    // ------------------------------------------------- a clay sprite --
+    vec3 p = ro + rd*tProp;
+    vec4 a = texelFetch(uPropCol, ivec2(gl_FragCoord.xy), 0);
+    vec3 N = normalize(texelFetch(uPropNor, ivec2(gl_FragCoord.xy), 0).xyz*2.0 - 1.0);
+    vec3 albedo = a.rgb*a.rgb;
+    float hot;
+    vec4 paint = signPainted(p, N, tProp, hot);
+    albedo = mix(albedo, paint.rgb, paint.w);
+    float glow = step(0.75, a.a), gloss = step(0.25, a.a)*(1.0 - glow);
+    float sh = sunShadow(p.xz, p.y, L);
+    sh = min(sh, 1.0 - propShadow(p + N*0.006));
+    sh = min(sh, 1.0 - signShadow(p, L));
+    sh = min(sh, 1.0 - birdShadow(p, L));
+    sh = min(sh, 1.0 - fenceShadow(p, L));
+    vec3 direct  = SUN_RIM*max(dot(N,L), 0.0)*sh*uExposure/max(sin(uSunEl), 0.10)*0.62;
+    vec3 ambient = SAND_SHADOW*(0.45 + 0.55*max(N.y,0.0))*uSky*1.25;
+    vec3 bounce  = SAND_LIT*uSky*0.42*(0.35 + 0.65*max(-N.y,0.0));
+    col = albedo*(direct + ambient + bounce);
+    vec3 Vv = normalize(ro - p);
+    float nh = max(dot(N, normalize(L + Vv)), 0.0);
+    // Clay: a broad, soft sheen, and the low sun catching its edges.
+    col += SUN_RIM*pow(nh, 18.0)*0.055*sh;
+    col += SUN_RIM*pow(1.0 - max(dot(N,Vv), 0.0), 3.0)*0.10*sh;
+    col += gloss*vec3(0.9)*pow(max(dot(reflect(-Vv,N), normalize(vec3(-0.3,0.8,0.5))), 0.0), 24.0);
+    // A hovered sign's paint catches the light (§8.2).
+    col += SUN_RIM*paint.w*paint.rgb*hot*0.30*(0.4 + 0.6*sh);
+    col = mix(col, albedo*1.5, glow);
+    if(uView == 2) col = N*0.5 + 0.5;
+    if(uView == 0) col = mix(col, skyCol(rd, L), 1.0 - exp(-tProp*uFog));
   } else if(tHit < 0.0){
     col = skyCol(rd, L);
   } else {
@@ -308,6 +369,8 @@ void main(){
       sh = min(sh, 1.0 - textShadow(p, L));
       sh = min(sh, 1.0 - signShadow(p, L));
       sh = min(sh, 1.0 - birdShadow(p, L));
+      sh = min(sh, 1.0 - fenceShadow(p, L));
+      sh = min(sh, 1.0 - propShadow(p));
 
       float wide = heightAt(p.xz + vec2( 7.0*ew,0.0))
                  + heightAt(p.xz + vec2(-7.0*ew,0.0))
@@ -319,6 +382,8 @@ void main(){
       ao *= 1.0 - textAO(p)*0.42;
       ao *= 1.0 - signFoot(p)*0.45;
       ao *= 1.0 - birdFoot(p)*0.55;
+      ao *= 1.0 - fenceFoot(p)*0.45;
+      ao *= 1.0 - propFoot(p)*0.55;
 
       float grain = texture(uStatic, s2uv(p.xz)).g;
       vec3 albedo = SAND_LIT*(0.93 + 0.14*grain);

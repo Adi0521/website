@@ -21,8 +21,9 @@ import { MILESTONES } from "./milestones";
 import { beachHeight } from "../sand/params";
 import { DEFAULT_SCROLL } from "../scroll";
 import { DEFAULT_CAMERA } from "../beach";
-import { WALK, WALK_SIGNS, printCentre } from "./layout";
+import { AT_PLOT, WALK, WALK_SIGNS, printCentre } from "./layout";
 import { Walker, openingDistance } from "./walker";
+import { SpriteYard } from "../props/sprites";
 
 export class AboutStations {
   private readonly hero: HeroName;
@@ -32,6 +33,10 @@ export class AboutStations {
   /** The scroll being read, or -1; and whether it is on its way back. */
   private reading = -1;
   private closing = false;
+  /** The scroll to open once this one is put away, or -1. */
+  private next = -1;
+  /** What the page shows while a scroll is open (walking layout). */
+  private ui: Record<"text" | "links" | "close" | "map", HTMLElement> | null = null;
   /**
    * The milestone whose prints are under the pointer, and the one the keyboard
    * is on (§8.2: "hover or scrub presses a footprint deeper and surfaces its
@@ -41,7 +46,9 @@ export class AboutStations {
   private focusPrint = -1;
   /** The avatar, in the walking layout (layout.ts). */
   private readonly walker: Walker | null = null;
-  /** The linked board under the pointer, or -1 (walking layout). */
+  /** The clay sprites beside the signs (walking layout). */
+  private readonly sprites: SpriteYard | null = null;
+  /** The board under the pointer, if not a milestone's, or -1 (walking layout). */
   private hoverBoard = -1;
   /** Scroll events before this time are ours, not the visitor's. */
   private ownScrollUntil = 0;
@@ -55,11 +62,7 @@ export class AboutStations {
   /** Set when the element had no layout yet, so the build has to be retried. */
   private pending = false;
 
-  /** `navigate` opens the page a linked board points to. */
-  constructor(
-    private readonly beach: Beach,
-    private readonly navigate: (href: string) => void = () => {},
-  ) {
+  constructor(private readonly beach: Beach) {
     this.hero = new HeroName(beach.gl);
     // Installed for the life of the session and goes quiet when About is not
     // mounted. Installing and removing it per navigation would let the renderer
@@ -84,6 +87,14 @@ export class AboutStations {
         reading: () => this.reading >= 0,
         close: () => { this.closing = true; },
       });
+      this.sprites = new SpriteYard((z) => beachHeight(z, beach.config.water));
+      beach.props = () => {
+        const [x, , z] = beach.camera.target;
+        return this.sprites!.scene(x, z, this.signs.near(x, z)?.signs ?? []);
+      };
+      // The bird's own prints come first; the car's tracks fill the gaps.
+      const prints = beach.footStamp;
+      beach.footStamp = () => prints?.() ?? this.sprites!.stamp;
     }
     // Clicking a milestone scroll unrolls it and the camera glides in to
     // read it; while reading, a click anywhere glides back out and rolls it
@@ -100,20 +111,16 @@ export class AboutStations {
         // The whole board is the target, not just its small scroll.
         const b = this.signs.pickBoard(ro, rd);
         const sign = this.signs.set?.signs[b];
-        if (sign?.href) {
-          this.hoverPrint = -1;
-          this.hoverBoard = b;
-          if (click) this.openSign(b);
-          return true;
-        }
-        if (sign && sign.milestone >= 0) {
+        if (sign?.scroll) {
           this.hoverPrint = sign.milestone;
+          this.hoverBoard = sign.milestone < 0 ? b : -1;
           if (click) this.openSign(b);
           return true;
         }
       }
       if (i >= 0) {
         this.hoverPrint = -1;
+        if (this.signs.set!.signs[i]!.milestone < 0) this.hoverBoard = i;
         if (click) this.openSign(i);
         return true;
       }
@@ -148,6 +155,9 @@ export class AboutStations {
     this.pending = true;
     this.rebuild();
     this.walker?.mount(container);
+    const part = (name: string) => container.querySelector<HTMLElement>(`[data-${name}]`);
+    const [text, links, close, map] = [part("scroll-text"), part("scroll-links"), part("scroll-close"), part("map-bar")];
+    this.ui = text && links && close && map ? { text, links, close, map } : null;
 
     // Rebuilt on resize, because the heading is `clamp(2.5rem, 9vw, 6rem)` —
     // its size is a function of the viewport, so the sculpture has to be too,
@@ -166,6 +176,8 @@ export class AboutStations {
     };
     addEventListener("scroll", leave, { passive: true });
     addEventListener("keydown", onKey);
+    const onClose = () => { this.closing = true; };
+    close?.addEventListener("click", onClose);
     // The keyboard path through the timeline: each milestone is a button.
     // Focus brings its sign into view and presses its prints as a hover
     // would; Enter (a click) opens its scroll; Escape closes it.
@@ -198,6 +210,7 @@ export class AboutStations {
       removeEventListener("resize", onResize);
       removeEventListener("scroll", leave);
       removeEventListener("keydown", onKey);
+      close?.removeEventListener("click", onClose);
       offs.forEach((off) => off());
     };
 
@@ -214,21 +227,67 @@ export class AboutStations {
   /** Opens sign `i` — in the walking layout, once the avatar has walked up. */
   private openSign(i: number): void {
     if (!this.walker) return this.openScroll(i);
-    this.walker.goToSign(i, () => {
-      const href = WALK_SIGNS[i]?.href;
-      if (href) this.navigate(href);
-      else this.openScroll(i);
-    });
+    this.walker.goToSign(i, () => this.openScroll(i));
+  }
+
+  /**
+   * A link to one of the pages, followed from the beach: goes to the sign with
+   * the same content and opens it, so nothing leaves the beach. False if there
+   * is no such sign here, and the link should do what links do.
+   */
+  visit(path: string): boolean {
+    if (!this.walker || !this.live) return false;
+    // Off the link, or the next Enter would follow it again instead of
+    // opening the sign just arrived at.
+    if (path === "/work" || WALK_SIGNS.some((s) => s.path === path)) {
+      (document.activeElement as HTMLElement | null)?.blur();
+    }
+    if (path === "/work") {
+      this.walker.travel(AT_PLOT);
+      return true;
+    }
+    const i = WALK_SIGNS.findIndex((s) => s.path === path);
+    if (i < 0) return false;
+    if (this.reading !== i || this.closing) this.walker.travel(i, () => this.openScroll(i));
+    return true;
+  }
+
+  /** Swaps the Map button for Close and the scroll's links, and back. */
+  private showReading(i: number): void {
+    const ui = this.ui;
+    if (!ui) return;
+    const page = WALK_SIGNS[i]?.scroll;
+    ui.map.hidden = !!page;
+    ui.close.hidden = !page;
+    // The ink is only pixels, so the words go in the document too (§12). The
+    // milestones' are there already, as their buttons' descriptions.
+    ui.text.textContent = page ? `${page.title}. ${page.sub}. ${page.body.replace(/\n/g, ". ")}` : "";
+    ui.links.replaceChildren(...(page?.links ?? []).map((l) => {
+      const a = document.createElement("a");
+      a.href = l.href;
+      a.textContent = l.label;
+      if (!l.href.startsWith("mailto:")) a.target = "_blank";
+      a.rel = "noopener";
+      return a;
+    }));
+    // Not off a milestone's own button: there Enter already closes it.
+    if (page && !document.activeElement?.matches("[data-milestone]")) ui.close.focus({ preventScroll: true });
   }
 
   /** Unrolls sign `i`'s scroll and glides the camera in to read it. */
   private openScroll(i: number): void {
+    if (this.reading >= 0) {
+      this.closing = true;
+      this.next = i;
+      return;
+    }
     const view = this.signs.zoomView(i, this.beach.camera.fovDeg);
     if (!view) return;
     this.reading = i;
     this.closing = false;
     this.signs.setTarget(i, 1);
     this.beach.zoomView = view;
+    this.showReading(i);
   }
 
   /**
@@ -278,7 +337,10 @@ export class AboutStations {
       if (at !== this.reading) s.scrollTarget = want ? 0.3 : 0;
     }
     signs?.forEach((s, i) => {
-      if (s.href) s.hot += ((i === this.hoverBoard || i === at ? 1 : 0) - s.hot) * k;
+      if (s.milestone >= 0 || !s.scroll) return;
+      const want = this.reading < 0 && (i === this.hoverBoard || i === at) ? 1 : 0;
+      s.hot += (want - s.hot) * k;
+      if (i !== this.reading) s.scrollTarget = want ? 0.3 : 0;
     });
   }
 
@@ -300,6 +362,10 @@ export class AboutStations {
       this.reading = -1;
       this.closing = false;
       this.beach.zoomView = null;
+      const next = this.next;
+      this.next = -1;
+      if (next >= 0) this.openScroll(next);
+      else this.showReading(-1);
     }
   }
 
@@ -336,6 +402,8 @@ export class AboutStations {
       this.closing = false;
       this.beach.resetZoom();
     }
+    this.next = -1;
+    this.ui = null;
     this.live = false;
     this.el = null;
     this.signEl = null;
@@ -375,6 +443,7 @@ export class AboutStations {
     const now = performance.now();
     const dt = Math.min(0.1, (now - this.lastFrame) / 1000);
     this.walker?.update(dt);
+    if (this.walker) this.sprites?.update(dt, this.walker);
     this.signs.animate(dt);
     this.stepHover(dt);
     this.lastFrame = now;
@@ -399,6 +468,7 @@ export class AboutStations {
     this.signs.dispose();
     this.beach.textProp = null;
     this.beach.signProp = null;
+    this.beach.props = null;
     this.beach.picker = null;
     this.beach.maskStamp = null;
   }

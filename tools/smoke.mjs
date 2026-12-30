@@ -262,6 +262,22 @@ try {
     `${places.pins} places`);
 
   // Everything below is the scrolling layout, which reduced motion still uses.
+  // Projects, resume and contact are signs with scrolls, not pages.
+  await page.evaluate(() => document.querySelector("dialog.map").close());
+  await page.click('#nav a[href="/resume"]');
+  const settled = (want) => page.waitForFunction(
+    (r) => (window.__about.reading >= 0) === r, { timeout: 60000 }, want).then(() => true, () => false);
+  const read = await settled(true);
+  const during = await page.evaluate(() => ({
+    path: location.pathname,
+    text: document.querySelector("[data-scroll-text]").textContent,
+    close: !document.querySelector("[data-scroll-close]").hidden,
+  }));
+  check("Resume opens its scroll on the beach, with a way out",
+    read && during.path === "/" && during.text.startsWith("Resume") && during.close, JSON.stringify(during).slice(0, 90));
+  if (during.close) await page.click("[data-scroll-close]");
+  check("and Close puts it away", await settled(false), null);
+
   await page.goto(`${BASE}/?walk=off`, { waitUntil: "networkidle0" });
   await page.waitForFunction("window.__beach !== undefined", { timeout: 20000 });
 

@@ -11,14 +11,14 @@
 import type { BirdProp } from "../gl/renderer";
 import type { FootStamp } from "../sand/field";
 
-const STANCE = 0.024;
-const HIP_Y = 0.097;
+const STANCE = 0.022;
+const HIP_Y = 0.122;
 const HIP_Z = -0.004;
 /** Each half of the leg. */
-const BONE = 0.062;
+const BONE = 0.073;
 const REACH = 2 * BONE * 0.985;
 /** How far the body comes down to sit: its belly rests just into the sand. */
-const SIT = 0.08;
+const SIT = 0.113;
 
 export interface BirdMotion {
   x: number;
@@ -112,7 +112,7 @@ export class Bird {
     const peck = this.idle - this.nextPeck;
     if (peck > 0) {
       wantYaw = 0;
-      wantPitch = 1.08 - 0.3 * (0.5 + 0.5 * Math.cos(peck * 15));
+      wantPitch = 1.1 - 0.3 * (0.5 + 0.5 * Math.cos(peck * 15));
       if (peck > 1.1) this.nextPeck = this.idle + 5 + Math.random() * 5;
     }
     this.pitch += (wantPitch - this.pitch) * (1 - Math.exp(-11 * dt));
@@ -127,7 +127,7 @@ export class Bird {
     const y = m.ground(m.z) + m.alt - SIT * m.sit;
     const bob = walking ? Math.abs(Math.sin(this.phase * Math.PI * 2)) * 0.007 : 0;
     const local = (f: Foot): [number, number, number] => {
-      if (flying) return [f.side * 0.016, 0.075 - 0.03 * (1 - m.wing), -0.085];
+      if (flying) return [f.side * 0.016, 0.095 - 0.03 * (1 - m.wing), -0.085];
       const dx = f.x - m.x;
       const dz = f.z - m.z;
       return [-dx * m.hz + dz * m.hx, m.ground(f.z) + f.lift - y - bob, dx * m.hx + dz * m.hz];
@@ -140,9 +140,9 @@ export class Bird {
       feet: feet.flat(),
       knees: feet.map((p, i) => knee(p, this.feet[i]!.side)).flat(),
       scarf: [
-        0.043 - 0.005 * b + flutter,
-        0.104 + 0.078 * b + flutter * 0.6,
-        0.082 - 0.196 * b,
+        0.03 + 0.006 * b + flutter,
+        0.112 + 0.084 * b + flutter * 0.6 + 0.022 * m.sit,
+        0.1 - 0.166 * b + 0.016 * m.sit,
         b,
       ],
     };
@@ -214,7 +214,7 @@ export class Bird {
 
 /** Two equal bones from hip to foot, bending backward the way a bird's do. */
 function knee(foot: [number, number, number], side: number): [number, number, number] {
-  const hip = [side * 0.022, HIP_Y, HIP_Z];
+  const hip = [side * 0.02, HIP_Y, HIP_Z];
   const v = [0, 1, 2].map((k) => foot[k]! - hip[k]!);
   const d = Math.max(1e-4, Math.hypot(v[0]!, v[1]!, v[2]!));
   // Too far to reach: the foot is what gives, not the leg.

@@ -5,13 +5,12 @@
  * readable with the canvas removed, and these pages are also what the
  * prerenderer captures for search, so a view that rendered nothing until the
  * scene booted would defeat both at once.
- *
- * Copy is placeholder by design (§13).
  */
 
 import type { RouteDef } from "../router/router";
 import { MILESTONES } from "../about/milestones";
-import { PROJECTS, bySlug } from "./projects";
+import { OTHER_PROJECTS, PROJECTS, TOP_PROJECTS, bySlug, type Project } from "./projects";
+import { CONTACT_LINKS, EDUCATION, JOBS, SKILLS } from "./resume";
 import { WALK } from "../about/layout";
 import { mapMarkup } from "../about/map";
 
@@ -20,8 +19,12 @@ const esc = (s: string): string =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!,
   );
 
+const linkList = (links: { label: string; href: string }[]): string =>
+  links.map((l) => `<a href="${esc(l.href)}" rel="noopener">${esc(l.label)}</a>`).join(" · ");
+
 /** The measure and rhythm §9 asks for. Focus pages are meant to read as articles. */
-const plate = (inner: string): string => `<article class="plate">${inner}</article>`;
+const plate = (inner: string): string =>
+  `<article class="plate"><a class="plate-close" href="/" aria-label="Close, back to the beach">Close</a>${inner}</article>`;
 
 const home: RouteDef = {
   path: "/",
@@ -50,7 +53,16 @@ const home: RouteDef = {
     ${WALK
       ? `<div class="walk-ui">
           <p class="hint" data-hint role="status"></p>
-          <button type="button" class="map-open" data-map-open aria-haspopup="dialog">Map</button>
+          <p class="visually-hidden" data-scroll-text aria-live="polite"></p>
+          <div class="walk-buttons">
+            <span class="scroll-links" data-scroll-links></span>
+            <button type="button" class="map-open" data-scroll-close hidden>Close</button>
+            <span class="map-bar" data-map-bar>
+              <button type="button" class="map-open zoom" data-zoom="-1" aria-label="Zoom out">−</button>
+              <button type="button" class="map-open" data-map-open aria-haspopup="dialog">Map</button>
+              <button type="button" class="map-open zoom" data-zoom="1" aria-label="Zoom in">+</button>
+            </span>
+          </div>
         </div>${mapMarkup()}`
       : ""}
 
@@ -84,25 +96,29 @@ const home: RouteDef = {
   `,
 };
 
+const projectList = (projects: Project[]): string => `
+  <ul class="index">
+    ${projects.map(
+      (p) => `
+      <li>
+        <a href="/work/${p.slug}">${esc(p.title)}</a>
+        <span class="util">${esc(p.tag)}</span>
+        <p>${esc(p.summary)}</p>
+      </li>`,
+    ).join("")}
+  </ul>`;
+
 const workIndex: RouteDef = {
   path: "/work",
   mode: "focus",
   title: () => "Work — Adi",
-  description: () => "Project index.",
+  description: () => "Projects by Adi Kewalram: protein design, trading bots, distributed systems, robotics and more.",
   render: () =>
     plate(`
       <h1>Work</h1>
-      <p class="util">Placeholder index. §9: a plain list for scanning, no sand effects.</p>
-      <ul class="index">
-        ${PROJECTS.map(
-          (p) => `
-          <li>
-            <a href="/work/${p.slug}">${esc(p.title)}</a>
-            <span class="util">${esc(p.dates)}</span>
-            <p>${esc(p.summary)}</p>
-          </li>`,
-        ).join("")}
-      </ul>
+      ${projectList(TOP_PROJECTS)}
+      <h2>Other projects</h2>
+      ${projectList(OTHER_PROJECTS)}
     `),
 };
 
@@ -121,11 +137,10 @@ const workDetail: RouteDef = {
     const next = PROJECTS[i + 1];
     return plate(`
       <h1>${esc(project.title)}</h1>
-      <p class="util">${esc(project.dates)} · ${project.stack.map(esc).join(" · ")}</p>
-      <p>${esc(project.summary)}</p>
-      <h2>On the sand</h2>
-      <p>${esc(project.sandBehaviour)}</p>
-      <p class="util">Placeholder. Writeup, images and links land in Phase 7.</p>
+      <p>${esc(project.subtitle)}</p>
+      <p class="util">${project.stack.map(esc).join(" · ")}</p>
+      <p>${esc(project.story)}</p>
+      ${project.links ? `<p>${linkList(project.links)}</p>` : ""}
       <nav class="prevnext">
         ${prev ? `<a href="/work/${prev.slug}">← ${esc(prev.title)}</a>` : "<span></span>"}
         ${next ? `<a href="/work/${next.slug}">${esc(next.title)} →</a>` : "<span></span>"}
@@ -138,18 +153,23 @@ const resume: RouteDef = {
   path: "/resume",
   mode: "focus",
   title: () => "Resume — Adi",
-  description: () => "Resume.",
+  description: () => "Adi Kewalram: CS and bioengineering at Illinois. Experience, projects and skills.",
   render: () =>
     plate(`
       <h1>Resume</h1>
-      <p class="util">
-        Placeholder. §9 is explicit that this is real HTML and not an iframed
-        PDF — unreadable on mobile, invisible to search.
-      </p>
-      <p>
-        <a href="/Adi-resume.pdf" download>Download PDF</a>
-        — a plain anchor, so it works with JavaScript off.
-      </p>
+      <h2>Education</h2>
+      <h3>${esc(EDUCATION.school)}</h3>
+      <p class="util">${esc(EDUCATION.dates)}</p>
+      <p>${esc(EDUCATION.degree)}. ${esc(EDUCATION.notes)}</p>
+      <h2>Experience</h2>
+      ${JOBS.map((j) => `
+        <h3>${esc(j.org)} — ${esc(j.role)}</h3>
+        <p class="util">${esc(j.dates)}</p>
+        <ul>${j.points.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>`).join("")}
+      <h2>Projects</h2>
+      ${projectList(PROJECTS)}
+      <h2>Skills</h2>
+      <dl>${SKILLS.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
     `),
 };
 
@@ -161,7 +181,8 @@ const contact: RouteDef = {
   render: () =>
     plate(`
       <h1>Contact</h1>
-      <p class="util">Placeholder. §9: short.</p>
+      <p>The best places to find me:</p>
+      <p>${linkList(CONTACT_LINKS)}</p>
     `),
 };
 

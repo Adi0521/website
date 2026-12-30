@@ -1,7 +1,8 @@
-// The avatar: a yellow sanderling in a blue scarf and a small
-// red hat. A distance field of plain rounded shapes, never displaced (see the
-// note on tunnelling in text.glsl), marched only inside a sphere round the
-// bird, so everywhere else it costs one sphere test. src/about/bird.ts poses it.
+// The avatar: a yellow sanderling in a chunky knit scarf and a red bucket hat.
+// A distance field of plain rounded shapes, marched only inside a sphere round
+// the bird. Only the knit is displaced, and by so little that shortening its
+// steps is enough (see the note on tunnelling in text.glsl).
+// Everywhere else it costs one sphere test. src/about/bird.ts poses it.
 //
 // Bird space: x to its side, y up from the sand, z the way it faces.
 
@@ -14,7 +15,7 @@ uniform vec3  uBKnee[2];
 uniform vec4  uBScarf;      // free end of the scarf; w: how far it streams back, 0..1
 
 const float BIRD_BODY = 1.0, BIRD_WING = 2.0, BIRD_LEG = 3.0, BIRD_EYE = 4.0,
-            BIRD_SCARF = 5.0, BIRD_HAT = 6.0;
+            BIRD_SCARF = 5.0, BIRD_HAT = 6.0, BIRD_WHITE = 7.0;
 
 /** Height of the baked ripples under the body and each foot. Set once a pixel;
  *  the CPU knows the ramp but not the ripples, and legs this thin would hover
@@ -22,6 +23,8 @@ const float BIRD_BODY = 1.0, BIRD_WING = 2.0, BIRD_LEG = 3.0, BIRD_EYE = 4.0,
 float gBLift; vec2 gBGround;
 /** Material of the nearest part, left by the last birdMap call. */
 float gBMat;
+/** The scarf's stripes at that point: 0 blue, 1 lighter blue. */
+float gBTone;
 
 void birdSetup(){
   if(uBOn < 0.5) return;
@@ -42,12 +45,23 @@ float bCap(vec3 p, vec3 a, vec3 b, float ra, float rb){
   float h = clamp(dot(pa,ba)/max(dot(ba,ba), 1e-8), 0.0, 1.0);
   return length(pa - ba*h) - mix(ra, rb, h);
 }
-/** A flat strip from a to c, its broad face toward `face`. */
-float bStrip(vec3 p, vec3 a, vec3 c, vec3 face, vec2 r){
+/** The scarf's loose end: a flat strip from a to c, its broad face toward
+ *  `face`, with a fringe on it. y: how far along, 0..1 at c. */
+vec2 bStrip(vec3 p, vec3 a, vec3 c, vec3 face, vec2 r){
   float len = max(length(c - a), 1e-4);
   vec3 u = (c - a)/len, w = normalize(cross(u, face)), n = cross(w, u), q = p - a;
-  vec3 e = abs(vec3(dot(q,u) - 0.5*len, dot(q,w), dot(q,n))) - vec3(0.5*len, r);
-  return length(max(e,0.0)) + min(max(e.x,max(e.y,e.z)),0.0) - 0.0028;
+  vec3 k = vec3(dot(q,u), dot(q,w), dot(q,n));
+  vec3 e = abs(k - vec3(0.5*len, 0.0, 0.0)) - vec3(0.5*len, r);
+  float d = length(max(e,0.0)) + min(max(e.x,max(e.y,e.z)),0.0) - 0.0035;
+  k.y -= 0.0066*clamp(round(k.y/0.0066), -2.0, 2.0);
+  return vec2(min(d, bCap(k, vec3(len,0.0,0.0), vec3(len + 0.0125,0.0,0.0), 0.0024, 0.0018)), k.x/len);
+}
+/** A cone cut off flat, on its axis: q is (radius, height), r2 at the top. */
+float bCone(vec2 q, float h, float r1, float r2){
+  vec2 k1 = vec2(r2, h), k2 = vec2(r2 - r1, 2.0*h);
+  vec2 ca = vec2(q.x - min(q.x, (q.y < 0.0) ? r1 : r2), abs(q.y) - h);
+  vec2 cb = q - k1 + k2*clamp(dot(k1 - q, k2)/dot(k2,k2), 0.0, 1.0);
+  return ((cb.x < 0.0 && ca.y < 0.0) ? -1.0 : 1.0)*sqrt(min(dot(ca,ca), dot(cb,cb)));
 }
 float bMin(float a, float b, float k){
   float h = max(k - abs(a-b), 0.0)/k;
@@ -60,62 +74,83 @@ vec3 birdLocal(vec3 p){
   return vec3(dot(q.xz, vec2(-uBDir.y, uBDir.x)), q.y - gBLift, dot(q.xz, uBDir));
 }
 
-float birdMap(vec3 q){
-  // Everything above the legs tips about the hips.
+/** One ring of knitting: fat slanting stitches round a tube. */
+float bKnit(vec3 s, vec3 n, float r, out float id){
+  float h = dot(s,n);
+  vec3 f = s - n*h;
+  float a = atan(f.x, f.z), across = length(f) - r;
+  float turn = a*17.0/3.14159 + h*95.0;
+  id = floor(turn*0.5);
+  return length(vec2(across, h)) - 0.0132 + 0.0013*(1.0 - abs(sin(turn*1.5708)));
+}
+
+/** Everything above the legs tips about the hips. */
+vec3 birdTip(vec3 q){
   float cp = cos(uBPose.x), sp = sin(uBPose.x);
-  vec3 b = q - vec3(0.0,0.11,0.0);
+  vec3 b = q - vec3(0.0,0.125,0.0);
   b.yz = vec2(b.y*cp + b.z*sp, -b.y*sp + b.z*cp);
-  b.y += 0.11;
+  b.y += 0.125;
+  return b;
+}
+
+float birdMap(vec3 q){
+  vec3 b = birdTip(q);
   float cy = cos(uBPose.y), sy = sin(uBPose.y);
-  vec3 h = b - vec3(0.0,0.214,0.060);
+  vec3 h = b - vec3(0.0,0.228,0.066);
   h.xz = vec2(h.x*cy - h.z*sy, h.x*sy + h.z*cy);
 
-  gBMat = BIRD_BODY;
-  float d = bEll(b - vec3(0.0,0.135,-0.005), vec3(0.060,0.058,0.088));
-  d = bMin(d, length(h) - 0.043, 0.035);
-  d = bMin(d, bEll(b - vec3(0.0,0.147,-0.100), vec3(0.026,0.011,0.048)), 0.02);
+  gBMat = BIRD_BODY; gBTone = 0.0;
+  float d = bEll(b - vec3(0.0,0.160,0.0), vec3(0.048,0.048,0.090));
+  d = bMin(d, bCap(b, vec3(0.0,0.184,0.038), vec3(0.0,0.220,0.066), 0.031, 0.030), 0.02);
+  d = min(d, length(h) - 0.035);
+  d = bMin(d, bEll(b - vec3(0.0,0.171,-0.100), vec3(0.022,0.009,0.064)), 0.02);
 
   vec3 a = vec3(abs(b.x), b.yz);
   float wing = uBPose.z;
   if(wing < 0.02){
-    bAdd(d, bEll(a - vec3(0.051,0.145,-0.024), vec3(0.015,0.035,0.070)), BIRD_WING);
+    bAdd(d, bEll(a - vec3(0.041,0.167,-0.016), vec3(0.013,0.031,0.068)), BIRD_WING);
   } else {
-    vec3 w = a - vec3(0.042,0.165,0.0);
+    vec3 w = a - vec3(0.034,0.186,0.0);
     float cf = cos(uBPose.w), sf = sin(uBPose.w);
     w.xy = vec2(w.x*cf + w.y*sf, -w.x*sf + w.y*cf);
-    bAdd(d, bEll(w - vec3(0.105*wing,0.0,-0.008), vec3(0.030 + 0.100*wing,0.011,0.046)), BIRD_WING);
+    bAdd(d, bEll(w - vec3(0.110*wing,0.0,-0.008), vec3(0.026 + 0.110*wing,0.010,0.044)), BIRD_WING);
   }
 
-  bAdd(d, bCap(h, vec3(0.0,-0.006,0.036), vec3(0.0,-0.013,0.094), 0.011, 0.0035), BIRD_LEG);
-  bAdd(d, length(vec3(abs(h.x),h.yz) - vec3(0.034,0.007,0.023)) - 0.0085, BIRD_EYE);
+  bAdd(d, bCap(h, vec3(0.0,-0.004,0.028), vec3(0.0,-0.014,0.110), 0.0100, 0.0026), BIRD_LEG);
+  bAdd(d, length(vec3(abs(h.x),h.yz) - vec3(0.0245,0.008,0.0225)) - 0.0075, BIRD_EYE);
 
-  // Scarf: a tilted ring round the neck, and one loose end.
-  vec3 n = vec3(0.0,0.925,0.380);
-  vec3 s = b - vec3(0.0,0.180,0.042);
-  float sh = dot(s,n);
-  bAdd(d, length(vec2(length(s - n*sh) - 0.037, sh*0.75)) - 0.0135, BIRD_SCARF);
-  // The end leaves the ring at the front when it hangs, at the back when it streams.
-  vec3 tie = mix(vec3(0.030,0.172,0.072), vec3(0.036,0.184,0.020), uBScarf.w);
-  bAdd(d, bStrip(b, tie, uBScarf.xyz, vec3(0.8,0.0,0.6), vec2(0.0105,0.0012)), BIRD_SCARF);
+  // Scarf: wound twice round the neck, and one loose end.
+  vec3 n = vec3(0.0,0.966,0.257);
+  vec3 s = b - vec3(0.0,0.191,0.055);
+  if(dot(s,s) < 0.0045){
+    float id, id2;
+    float k1 = bKnit(s, n, 0.0335, id)*0.8, k2 = bKnit(s - n*0.0175, n, 0.0310, id2)*0.8;
+    if(min(k1,k2) < d) gBTone = step(3.0, mod((k1 < k2 ? id : id2) + 34.0, 6.0));
+    bAdd(d, min(k1,k2), BIRD_SCARF);
+  } else bAdd(d, length(s) - 0.054, BIRD_SCARF);
+  // The end leaves the front when it hangs, and the back when it streams.
+  vec3 tie = mix(vec3(0.022,0.182,0.099), vec3(0.032,0.206,0.024), uBScarf.w);
+  vec2 e = bStrip(b, tie, uBScarf.xyz, mix(vec3(0.15,0.0,1.0), vec3(1.0,0.0,0.2), uBScarf.w), vec2(0.0125,0.0022));
+  bAdd(d, e.x, e.y < 1.0 && fract(clamp(e.y,0.0,0.99)*2.0) > 0.64 ? BIRD_WHITE : BIRD_SCARF);
 
-  // Hat: brim and crown, worn a little to one side.
-  vec3 t = h - vec3(0.004,0.036,-0.004);
-  t.xy = vec2(t.x*0.982 + t.y*0.187, -t.x*0.187 + t.y*0.982);
+  // Bucket hat: crown, a white band, a brim that slopes; a little to one side.
+  vec3 t = h - vec3(0.005,0.0285,-0.004);
+  t.xy = vec2(t.x*0.987 + t.y*0.159, -t.x*0.159 + t.y*0.987);
+  t.yz = vec2(t.y*0.995 - t.z*0.100, t.y*0.100 + t.z*0.995);
   float r = length(t.xz);
-  vec2 br = vec2(r - 0.035, abs(t.y) - 0.0022);
-  bAdd(d, length(max(br,0.0)) + min(max(br.x,br.y),0.0) - 0.0018, BIRD_HAT);
-  vec2 cr = vec2(r - 0.020, abs(t.y - 0.015) - 0.012);
-  bAdd(d, length(max(cr,0.0)) + min(max(cr.x,cr.y),0.0) - 0.004, BIRD_HAT);
+  bAdd(d, bCone(vec2(r, t.y - 0.0145), 0.0120, 0.0245, 0.0190) - 0.0022, BIRD_HAT);
+  bAdd(d, bCone(vec2(r, t.y + 0.0015), 0.0046, 0.0400, 0.0255) - 0.0014, BIRD_HAT);
+  bAdd(d, bCone(vec2(r, t.y - 0.0068), 0.0020, 0.0268, 0.0261) - 0.0006, BIRD_WHITE);
 
   for(int i=0;i<2;i++){
     float g = gBGround[i] - gBLift;
-    vec3 hip = vec3(i == 0 ? -0.022 : 0.022, 0.097, -0.004);
+    vec3 hip = vec3(i == 0 ? -0.020 : 0.020, 0.122, -0.004);
     vec3 kn = uBKnee[i] + vec3(0.0, g*0.5, 0.0);
     vec3 ft = uBFoot[i] + vec3(0.0, g + 0.003, 0.0);
-    float l = min(bCap(q, hip, kn, 0.0085, 0.0052), bCap(q, kn, ft, 0.0050, 0.0045));
-    vec3 e = q - ft; e.x = abs(e.x);
-    l = min(l, bCap(e, vec3(0.0), vec3(0.0,0.0,0.032), 0.0045, 0.0035));
-    l = min(l, bCap(e, vec3(0.0), vec3(0.017,0.0,0.025), 0.0045, 0.0035));
+    float l = min(bCap(q, hip, kn, 0.0075, 0.0048), bCap(q, kn, ft, 0.0046, 0.0042));
+    vec3 o = q - ft; o.x = abs(o.x);
+    l = min(l, bCap(o, vec3(0.0), vec3(0.0,0.0,0.030), 0.0042, 0.0035));
+    l = min(l, bCap(o, vec3(0.0), vec3(0.016,0.0,0.024), 0.0042, 0.0035));
     bAdd(d, l, BIRD_LEG);
   }
   return d;
@@ -123,8 +158,8 @@ float birdMap(vec3 q){
 
 /** Entry and exit of the ray through the sphere round the bird. */
 bool birdBound(vec3 ro, vec3 rd, out float t0, out float t1){
-  vec3 oc = ro - (uBPos + vec3(0.0, 0.15 + gBLift, 0.0));
-  float R = mix(0.21, 0.32, uBPose.z);
+  vec3 oc = ro - (uBPos + vec3(0.0, 0.16 + gBLift, 0.0));
+  float R = mix(0.235, 0.33, uBPose.z);
   float b = dot(oc,rd), h = b*b - dot(oc,oc) + R*R;
   if(h < 0.0) return false;
   h = sqrt(h);
@@ -178,11 +213,14 @@ float birdFoot(vec3 p){
   return f*near;
 }
 
+/** Straight after birdMap(q), which leaves the scarf's stripe behind. */
 vec3 birdAlbedo(vec3 q, float mat){
-  if(mat < 1.5) return mix(vec3(1.00,0.80,0.38), vec3(0.98,0.60,0.045), smoothstep(0.095, 0.145, q.y));
-  if(mat < 2.5) return vec3(0.86,0.45,0.03)*(0.90 + 0.10*sin(q.z*210.0));
-  if(mat < 3.5) return vec3(0.13,0.075,0.045);
+  q = birdTip(q);
+  if(mat < 1.5) return mix(vec3(1.00,0.78,0.36), vec3(0.96,0.60,0.045), smoothstep(0.118, 0.160, q.y - 0.25*max(q.z,0.0)));
+  if(mat < 2.5) return vec3(0.80,0.42,0.025)*(0.92 + 0.08*sin(q.z*210.0));
+  if(mat < 3.5) return vec3(0.81,0.24,0.023);
   if(mat < 4.5) return vec3(0.012);
-  if(mat < 5.5) return vec3(0.035,0.16,0.60);
-  return vec3(0.68,0.030,0.028);
+  if(mat < 5.5) return mix(vec3(0.013,0.092,0.55), vec3(0.045,0.20,0.78), gBTone);
+  if(mat < 6.5) return vec3(0.62,0.024,0.020);
+  return vec3(0.90,0.84,0.72);
 }

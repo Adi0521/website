@@ -15,6 +15,8 @@ import { Program, createProgram, drawFullscreen } from "../gl/program";
 import { cameraBasis, type CameraState } from "./camera";
 import { DOMAIN, heightToWorld, type DebugView, type SandConfig } from "../sand/params";
 
+import { PropPass, type PropScene } from "./props";
+import { postsOf } from "../props/signs";
 import { createTarget, disposeTarget, type Target } from "./target";
 
 import vertSrc from "./shaders/fullscreen.vert";
@@ -48,6 +50,7 @@ export interface BirdProp {
 export class BeachRenderer {
   private readonly prog: Program;
   private readonly composite: Program;
+  private readonly props: PropPass;
   /** Only allocated once the pull is engaged — the beach never pays for it. */
   private scene: Target | null = null;
   private sceneW = 0;
@@ -59,6 +62,7 @@ export class BeachRenderer {
   ) {
     this.prog = createProgram(gl, vertSrc, renderSrc, "render");
     this.composite = createProgram(gl, vertSrc, compositeSrc, "composite");
+    this.props = new PropPass(gl);
   }
 
   /**
@@ -97,6 +101,7 @@ export class BeachRenderer {
     text: TextProp | null = null,
     signs: SignSet | null = null,
     bird: BirdProp | null = null,
+    props: PropScene | null = null,
   ): void {
     if (!field.ready) return;
     const gl = this.gl;
@@ -108,6 +113,9 @@ export class BeachRenderer {
     // whole extra fullscreen pass, and About would be paying for it every
     // frame to apply an effect set to zero.
     const pulled = focus > 0.001;
+    const se = Math.sin(look.sunEl), ce = Math.cos(look.sunEl);
+    this.props.draw(props, c, canvas.width, canvas.height,
+      [Math.cos(look.sunAz) * ce, se, Math.sin(look.sunAz) * ce], camera.target);
     const target = pulled ? this.ensureScene(canvas.width, canvas.height) : null;
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, target ? target.fb : null);
@@ -200,8 +208,19 @@ export class BeachRenderer {
       // Eased in shape as well as in time: slow off the roll, slow to stop.
       this.prog.fv("uScrollOpen", flat((s) => [s.open * s.open * (3 - 2 * s.open)], 1));
       this.prog.f4v("uScrollUV", flat((s) => s.scrollUV, 4));
+      this.prog.f4v("uSignClay", flat((s) => (s.kind ? [1, ...postsOf(s.kind), s.kind === "hanging" ? 0 : -s.board[2] - 0.011] : [0, 0, 0, 0]), 4));
+      this.prog.f3v("uSignInk", flat((s) => s.ink, 3));
       this.prog.fv("uSignHot", flat((s) => [s.hot], 1));
     }
+
+    const fence = signs?.fence;
+    this.prog.f("uFenceOn", fence ? 1 : 0);
+    if (fence) {
+      this.prog.f4("uFence", fence.x0, fence.z0, fence.x1, fence.z1);
+      this.prog.f2("uGate", fence.gate0, fence.gate1);
+    }
+
+    this.props.bind(this.prog, props);
 
     this.prog.f("uBOn", bird ? 1 : 0);
     if (bird) {

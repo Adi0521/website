@@ -53,6 +53,9 @@ const check = (label, ok, detail) => {
 /** Presses a mark at the camera's target and records how deep it went. */
 const PRESS = `(() => {
   const b = window.__beach;
+  // Dropping a quality tier reallocates the field, which loses the mark for a
+  // reason that has nothing to do with the router.
+  b.autoDowngrade = false;
   b.stop();
   b.field.reset();
   b.field.step(0.016, null, b.waves, 0);
@@ -127,7 +130,9 @@ try {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
 
-  await page.goto(BASE, { waitUntil: "networkidle0" });
+  // The scrolling layout: in the walking one the nav goes to places on the
+  // beach, so there would be no route change to test.
+  await page.goto(`${BASE}/?walk=off`, { waitUntil: "networkidle0" });
   await page.waitForFunction("window.__beach !== undefined && window.__router !== undefined", {
     timeout: 20000,
   });

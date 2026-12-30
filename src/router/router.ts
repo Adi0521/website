@@ -40,6 +40,8 @@ export interface RouterOptions {
   container: HTMLElement;
   /** Fired after the DOM is swapped. Drives the focus pull. */
   onNavigate?: (to: RouteMatch, from: RouteMatch | null) => void;
+  /** Asked about each followed link first; true means it has been dealt with. */
+  intercept?: (path: string) => boolean;
 }
 
 interface Compiled {
@@ -173,7 +175,7 @@ export class Router {
     if (this.resolve(url.pathname).route === this.opts.notFound) return;
 
     e.preventDefault();
-    this.navigate(url.href);
+    if (!this.opts.intercept?.(url.pathname)) this.navigate(url.href);
   };
 
   private onPopState = (): void => {

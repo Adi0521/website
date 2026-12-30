@@ -49,7 +49,7 @@ function boot(): void {
       // a static structure standing in the sand — nothing about it moves — so
       // suppressing it would remove content rather than motion, and §12 asks
       // for a static beach, not an emptier one.
-      about = new AboutStations(beach, (href) => router.navigate(href));
+      about = new AboutStations(beach);
       const stations = about;
       beach.onFrame = (dt) => {
         scroll?.update(dt);
@@ -68,6 +68,8 @@ function boot(): void {
     routes: ROUTES,
     notFound,
     container,
+    // On the beach, Work, Resume and Contact are places to go, not pages.
+    intercept: (path) => about?.visit(path) ?? false,
     onNavigate: (to, from) => {
       markCurrent(to);
       // Anchors the beach where it is when entering a focus page, and swaps
@@ -87,6 +89,22 @@ function boot(): void {
       // so there is no transition to play.
       beach.setFocus(pull, from === null || beach.reducedMotion);
     },
+  });
+
+  // A page is a sheet laid over the beach, so it closes like one: Escape, or a
+  // click anywhere beside it. (Its own Close link covers everyone else.)
+  const beside = (e: Event) =>
+    document.documentElement.dataset.mode === "focus" &&
+    !(e.target as Element | null)?.closest?.(".plate, #nav");
+  let pressed = false;
+  document.addEventListener("pointerdown", (e) => { pressed = beside(e); });
+  document.addEventListener("click", (e) => {
+    // Both ends: a drag to select text often lets go past the edge.
+    if (pressed && beside(e)) router.navigate("/");
+    pressed = false;
+  });
+  addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && document.documentElement.dataset.mode === "focus") router.navigate("/");
   });
 
   // The router renders whatever the address bar already says, which is what

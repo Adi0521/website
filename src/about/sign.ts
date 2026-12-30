@@ -20,7 +20,8 @@
 import { DEFAULT_CAMERA } from "../beach";
 import type { Milestone } from "./milestones";
 import { DEFAULT_TRAIL } from "./trail";
-import { WALK, WALK_SIGNS } from "./layout";
+import { WALK, WALK_SIGNS, plotNear, type Plot } from "./layout";
+import { FRAME } from "../props/signs";
 
 /** Must match MAX_SIGNS in common/sign.glsl. The shader's limit, not the
  *  beach's: `near` hands it whichever signs are closest. */
@@ -30,6 +31,12 @@ export const MAX_SIGNS = 8;
 const SIGN_FONT = '"CaveatBrush"';
 
 export interface SignProp {
+  /** A clay one (props/signs.ts), or null for the old weathered board. */
+  kind: "hanging" | "left" | "right" | null;
+  /** The colour of its letters, linear. */
+  ink: readonly [number, number, number];
+  /** Its frame before the wind moves it. */
+  rest: Pick<SignProp, "foot" | "up" | "normal">;
   /** Foot of the post on the sand. */
   foot: [number, number, number];
   right: [number, number, number];
@@ -56,8 +63,6 @@ export interface SignProp {
   scrollTarget: number;
   /** 0..1: its milestone's prints are hovered (or keyboard-focused). */
   hot: number;
-  /** Where clicking the board goes (walking layout only). */
-  href?: string;
   /** Milestone this sign belongs to, or -1. */
   milestone: number;
 }
@@ -65,6 +70,8 @@ export interface SignProp {
 export interface SignSet {
   texture: WebGLTexture;
   signs: SignProp[];
+  /** The fence to draw (common/fence.glsl), in the walking layout. */
+  fence: Plot["fence"] | null;
 }
 
 export interface SignShape {
@@ -121,7 +128,7 @@ export const MILESTONE_SIGN: SignShape & { offset: number; scrollHalfW: number; 
 };
 
 /** Atlas texels across one board, and across one scroll page. */
-const CELL_W = 1024;
+const CELL_W = WALK ? 768 : 1024;
 /** Must match SCROLL_PX in common/sign.glsl. */
 const SCROLL_W = 512;
 /** Gap between atlas cells, so mips do not bleed one board into the next. */
@@ -130,6 +137,7 @@ const PAD = 24;
 type Paint = (g: CanvasRenderingContext2D, w: number, h: number) => void;
 
 interface Placed {
+  kind?: SignProp["kind"];
   x: number;
   z: number;
   shape: SignShape;
@@ -137,7 +145,6 @@ interface Placed {
   paint: Paint;
   /** Which local side the scroll hangs on, and what is written on it. */
   scroll?: { side: number; paint: Paint };
-  href?: string;
   milestone?: number;
 }
 
@@ -171,13 +178,16 @@ export class SignPosts {
       return false;
     }
 
+    // Nothing here depends on the window, so a resize has nothing to redo.
+    if (this.value) return true;
+
     const word = heading?.textContent?.trim() || "Timeline";
     // Signs alternate sides of the trail, counted back from the LAST one,
     // which always stands on the left: the camera's arc swings the view right
     // as the scroll ends, and a right-hand sign that close is cut off.
-    const count = Math.min(milestones.length, MAX_SIGNS - 1);
+    const count = milestones.length;
     const sideOf = (i: number) => ((count - 1 - i) % 2 === 0 ? -1 : 1);
-    const placed: Placed[] = WALK ? walkPlaced(milestones) : [
+    const placed: Placed[] = WALK ? walkPlaced() : [
       {
         // Square across the trail where it begins: the prints start just
         // past it (trail.ts keeps its mask clear of z < ~5).
@@ -190,7 +200,7 @@ export class SignPosts {
         },
       },
     ];
-    if (!WALK) milestones.slice(0, MAX_SIGNS - 1).forEach((m, i) => {
+    if (!WALK) milestones.forEach((m, i) => {
       // Alternating sides of the trail, starting opposite the Timeline sign,
       // each turned a little toward the prints it stands beside. The order
       // puts the LAST sign on the left: the camera's arc swings the view right
@@ -219,53 +229,54 @@ export class SignPosts {
       });
     });
 
-    // The atlas, in three columns so it stays well inside every GPU's texture
-    // size limit: the boards down the first, the scroll pages alternating
-    // down the other two. Every cell padded on every side, so mips do not
-    // bleed one into the next.
-    const cells = placed.map((p) => Math.round((CELL_W * p.shape.boardHalfH) / p.shape.boardHalfW));
+    // The atlas: boards down the first columns, scroll pages down the rest, kept
+    // under 4096 across. Each cell is painted on its own small canvas and
+    // copied in, because one canvas this size is more than a phone allows. Only
+    // coverage is stored, one byte a texel. Every cell is padded on every side,
+    // so mips do not bleed one into the next.
     const scrollH = Math.round((SCROLL_W * MILESTONE_SIGN.scrollLength) / (2 * MILESTONE_SIGN.scrollHalfW));
-    const nScroll = placed.filter((p) => p.scroll).length;
-    const colX = [PAD, PAD * 2 + CELL_W, PAD * 3 + CELL_W + SCROLL_W];
-    const W = PAD * 4 + CELL_W + 2 * SCROLL_W;
-    const H = Math.max(
-      cells.reduce((s, h) => s + h + PAD, PAD),
-      Math.ceil(nScroll / 2) * (scrollH + PAD) + PAD,
-    );
-    const colY = [PAD, PAD];
-    let nth = 0;
-    const cv = document.createElement("canvas");
-    cv.width = W;
-    cv.height = H;
-    const g = cv.getContext("2d");
-    if (!g) return false;
-    g.fillStyle = "#000";
-    g.fillRect(0, 0, W, H);
+    const columns = (count: number, width: number, x0: number) =>
+      Array.from({ length: count }, (_, k) => ({ x: x0 + k * (width + PAD), y: PAD }));
+    const many = placed.length > 14;
+    const boardCols = columns(many ? 2 : 1, CELL_W, PAD);
+    const scrollCols = columns(many ? 4 : 2, SCROLL_W, PAD + boardCols.length * (CELL_W + PAD));
+    const W = PAD + boardCols.length * (CELL_W + PAD) + scrollCols.length * (SCROLL_W + PAD);
+    /** The next free spot, `h` tall, in whichever column is shortest. */
+    const take = (cols: { x: number; y: number }[], h: number): [number, number] => {
+      const c = cols.reduce((a, b) => (b.y < a.y ? b : a));
+      const at: [number, number] = [c.x, c.y];
+      c.y += h + PAD;
+      return at;
+    };
+    const cells = placed.map((p) => {
+      const h = Math.round((CELL_W * p.shape.boardHalfH) / p.shape.boardHalfW);
+      return { h, at: take(boardCols, h), page: p.scroll ? take(scrollCols, scrollH) : null };
+    });
+    const H = Math.max(...[...boardCols, ...scrollCols].map((c) => c.y));
 
-    const signs: SignProp[] = [];
-    let y = PAD;
-    placed.forEach((p, i) => {
-      const ch = cells[i]!;
-      g.save();
-      g.translate(PAD, y);
-      g.beginPath();
-      g.rect(0, 0, CELL_W, ch);
-      g.clip();
-      p.paint(g, CELL_W, ch);
-      g.restore();
-      const sign = this.place(p, sandAt(p.z), [PAD / W, y / H, (PAD + CELL_W) / W, (y + ch) / H]);
-      y += ch + PAD;
-      if (p.scroll) {
-        const col = nth++ % 2;
-        const sx = colX[col + 1]!;
-        const sy = colY[col]!;
-        g.save();
-        g.translate(sx, sy);
-        g.beginPath();
-        g.rect(0, 0, SCROLL_W, scrollH);
-        g.clip();
-        p.scroll.paint(g, SCROLL_W, scrollH);
-        g.restore();
+    const gl = this.gl;
+    const cv = document.createElement("canvas");
+    const g = cv.getContext("2d");
+    this.tex = gl.createTexture();
+    if (!g || !this.tex) return false;
+    gl.bindTexture(gl.TEXTURE_2D, this.tex);
+    gl.texStorage2D(gl.TEXTURE_2D, 5, gl.R8, W, H); // the shader stops at mip 4
+    // Row 0 is the top of each board; the shader's v runs the same way.
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    const paint = (fn: Paint, [x, y]: [number, number], w: number, h: number): [number, number, number, number] => {
+      cv.width = w; // also clears it, and resets its state
+      cv.height = h;
+      g.fillStyle = "#000";
+      g.fillRect(0, 0, w, h);
+      fn(g, w, h);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, gl.RED, gl.UNSIGNED_BYTE, cv);
+      return [x / W, y / H, (x + w) / W, (y + h) / H];
+    };
+    const signs = placed.map((p, i): SignProp => {
+      const c = cells[i]!;
+      const sign = this.place(p, sandAt(p.z), paint(p.paint, c.at, CELL_W, c.h));
+      if (p.scroll && c.page) {
         sign.scroll = [
           p.scroll.side,
           MILESTONE_SIGN.scrollHalfW,
@@ -273,26 +284,10 @@ export class SignPosts {
           // The rod sits just under the board's top edge.
           p.shape.boardY + p.shape.boardHalfH - 0.012,
         ];
-        sign.scrollUV = [sx / W, sy / H, (sx + SCROLL_W) / W, (sy + scrollH) / H];
-        colY[col] = sy + scrollH + PAD;
-        // A rebuild (resize, font arriving) keeps whatever was open, open.
-        const prev = this.value?.signs[i];
-        if (prev) {
-          sign.open = prev.open;
-          sign.scrollTarget = prev.scrollTarget;
-        }
+        sign.scrollUV = paint(p.scroll.paint, c.page, SCROLL_W, scrollH);
       }
-      signs.push(sign);
+      return sign;
     });
-
-    const gl = this.gl;
-    if (!this.tex) this.tex = gl.createTexture();
-    if (!this.tex) return false;
-    gl.bindTexture(gl.TEXTURE_2D, this.tex);
-    // Row 0 is the top of each board; the shader's v runs the same way.
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
@@ -300,13 +295,13 @@ export class SignPosts {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.bindTexture(gl.TEXTURE_2D, null);
 
-    this.value = { texture: this.tex, signs };
+    this.value = { texture: this.tex, signs, fence: null };
     return true;
   }
 
   /** Facing the camera's line of sight, turned by `yaw`, leaning back by `lean`. */
   private place(p: Placed, sandY: number, uv: [number, number, number, number]): SignProp {
-    const s = p.shape;
+    const s = p.kind === "hanging" ? { ...p.shape, lean: 0 } : p.shape;
     const az = DEFAULT_CAMERA.azimuth - p.yaw;
     const f: [number, number] = [Math.cos(az), Math.sin(az)];
     const right: [number, number, number] = [f[1], 0, -f[0]];
@@ -318,11 +313,15 @@ export class SignPosts {
       right[2] * up[0] - right[0] * up[2],
       right[0] * up[1] - right[1] * up[0],
     ];
+    const foot: [number, number, number] = [p.x, sandY, p.z];
     return {
-      foot: [p.x, sandY, p.z],
+      kind: p.kind ?? null,
+      ink: p.kind === "right" ? [0.07, 0.025, 0.003] : [0.90, 0.84, 0.72],
+      rest: { foot, up, normal },
+      foot: [...foot],
       right,
-      up,
-      normal,
+      up: [...up],
+      normal: [...normal],
       board: [s.boardHalfW, s.boardHalfH, s.boardHalfT, s.boardY],
       // Topped out under the board's top edge, so its end grain never shows
       // above the board as a dark cap.
@@ -334,7 +333,6 @@ export class SignPosts {
       open: 0,
       scrollTarget: 0,
       hot: 0,
-      href: p.href,
       milestone: p.milestone ?? -1,
     };
   }
@@ -426,7 +424,7 @@ export class SignPosts {
       const held = this.slots[k];
       return held !== undefined && want.includes(held) ? held : incoming.shift()!;
     });
-    return { texture: v.texture, signs: this.slots.map((i) => v.signs[i]!) };
+    return { texture: v.texture, fence: WALK ? plotNear(x).fence : null, signs: this.slots.map((i) => v.signs[i]!) };
   }
 
   /** Sets where scroll `i` is heading: 1 unrolled, 0 rolled. */
@@ -450,7 +448,7 @@ export class SignPosts {
     const g = scrollGeom(s, 1);
     const lx = g.xc, ly = g.yt - g.len / 2, lz = g.z0;
     const target: [number, number, number] = [0, 1, 2].map(
-      (k) => s.foot[k]! + s.right[k]! * lx + s.up[k]! * ly + s.normal[k]! * lz,
+      (k) => s.rest.foot[k]! + s.right[k]! * lx + s.rest.up[k]! * ly + s.rest.normal[k]! * lz,
     ) as [number, number, number];
     // The renderer's focal length is 1/tan(fov/2) against a frame one unit
     // TALL (pix runs ±0.5), so the frame spans tan(fov/2)·d at distance d —
@@ -458,7 +456,7 @@ export class SignPosts {
     // Leaves room for the rod above and the roll below the page.
     const fill = 0.7;
     const distance = g.len / fill / Math.tan((fovDeg * Math.PI) / 360);
-    return { target, azimuth: Math.atan2(s.normal[2], s.normal[0]), elevation: 0.1, distance };
+    return { target, azimuth: Math.atan2(s.rest.normal[2], s.rest.normal[0]), elevation: 0.1, distance };
   }
 
   /** Eases every scroll toward its target. `dt` in seconds. */
@@ -469,6 +467,24 @@ export class SignPosts {
     for (const s of this.value.signs) {
       s.open += (s.scrollTarget - s.open) * k;
       if (Math.abs(s.scrollTarget - s.open) < 0.001) s.open = s.scrollTarget;
+    }
+    this.time += dt;
+    this.value.signs.forEach((s, i) => this.swing(s, i));
+  }
+
+  private time = 0;
+
+  /** A hanging plank swings a little on its bar; not while it is being read. */
+  private swing(s: SignProp, i: number): void {
+    if (s.kind !== "hanging") return;
+    const still = Math.max(0, 1 - 1.2 * s.open);
+    const a = still * (0.03 * Math.sin(this.time * 1.25 + i * 1.7) + 0.018 * Math.sin(this.time * 2.1 + i));
+    const { foot, up, normal } = s.rest;
+    const c = Math.cos(a), d = Math.sin(a);
+    for (let k = 0; k < 3; k++) {
+      s.up[k] = up[k]! * c + normal[k]! * d;
+      s.normal[k] = normal[k]! * c - up[k]! * d;
+      s.foot[k] = foot[k]! + (up[k]! - s.up[k]!) * FRAME.bar;
     }
   }
 
@@ -484,33 +500,38 @@ export class SignPosts {
 }
 
 /** The walking layout's signs (layout.ts), in the shapes the default uses. */
-function walkPlaced(milestones: readonly Milestone[]): Placed[] {
+function walkPlaced(): Placed[] {
   return WALK_SIGNS.map((s, i): Placed => {
     const word = s.lines[0]!;
-    const base = { x: s.x, z: s.z, href: s.href, milestone: s.milestone };
+    const page = s.scroll;
+    const base = {
+      x: s.x,
+      z: s.z,
+      milestone: s.milestone,
+      scroll: page && {
+        side: 1,
+        paint: (g: CanvasRenderingContext2D, w: number, h: number) =>
+          paintScroll(g, page.title, page.sub, page.body, w, h, rng(301 + i)),
+      },
+    };
     if (s.lines.length === 1) {
       return {
         ...base,
+        // Which way the arrow points: at what it is about.
+        kind: s.scroll ? "left" : "right",
         shape: TIMELINE_SIGN,
         yaw: s.yaw,
-        paint: (g, w, h) => {
-          if (!paintWord(g, word, w, h)) paintLines(g, [{ text: word, size: 1 }], w, h, rng(7 + i));
-        },
+        paint: (g, w, h) => paintLines(g, [{ text: word, size: 1 }], w, h, rng(7 + i), true),
       };
     }
-    const m = s.milestone === undefined ? undefined : milestones[s.milestone];
     const sizes = [0.62, 1.0, 0.78];
     return {
       ...base,
+      kind: "hanging",
       shape: MILESTONE_SIGN,
       yaw: s.yaw,
       paint: (g, w, h) =>
-        paintLines(g, s.lines.map((text, k) => ({ text, size: sizes[k]! })), w, h, rng(101 + i)),
-      scroll: m && {
-        side: s.scrollSide ?? 1,
-        paint: (g, w, h) =>
-          paintScroll(g, m.org, `${m.label} \u00b7 ${m.role}`, m.story, w, h, rng(301 + i)),
-      },
+        paintLines(g, s.lines.map((text, k) => ({ text, size: sizes[k]! })), w, h, rng(101 + i), true),
     };
   });
 }
@@ -573,32 +594,37 @@ function paintScroll(
   const wrap = (text: string, font: string): string[] => {
     g.font = font;
     const out: string[] = [];
-    let line = "";
-    for (const word of text.split(/\s+/)) {
-      const next = line ? `${line} ${word}` : word;
-      if (g.measureText(next).width > maxW && line) {
-        out.push(line);
-        line = word;
-      } else line = next;
+    for (const para of text.split("\n")) {
+      if (out.length) out.push(""); // a gap, drawn shorter than a line
+      let line = "";
+      for (const word of para.split(/\s+/)) {
+        const next = line ? `${line} ${word}` : word;
+        if (g.measureText(next).width > maxW && line) {
+          out.push(line);
+          line = word;
+        } else line = next;
+      }
+      if (line) out.push(line);
     }
-    if (line) out.push(line);
     return out;
   };
   // Largest body size at which heading, sub-line and story all fit the page.
   let size = w * 0.12;
   let lines: string[] = [];
+  g.font = `${size * 1.45}px ${SIGN_FONT}`;
+  size *= Math.min(1, maxW / g.measureText(title).width);
   for (; size > 8; size *= 0.95) {
     lines = wrap(body, `${size}px ${SIGN_FONT}`);
-    const used = size * 1.6 + size * 1.2 + size * 0.8 + lines.length * size * 1.12;
+    const used = size * 1.6 + size * 1.2 + size * 0.8 + lines.reduce((h, l) => h + (l ? 1.12 : 0.4), 0) * size;
     if (used < h * 0.88) break;
   }
   let y = h * 0.06 + size * 1.45;
   g.font = `${size * 1.45}px ${SIGN_FONT}`;
-  g.fillText(title, margin, y);
+  g.fillText(title, margin, y, maxW);
   y += size * 1.15;
   g.globalAlpha = 0.8;
   g.font = `${size * 0.85}px ${SIGN_FONT}`;
-  g.fillText(sub, margin, y);
+  g.fillText(sub, margin, y, maxW);
   g.globalAlpha = 1;
   // A ruled line, drawn by hand.
   y += size * 0.45;
@@ -610,7 +636,8 @@ function paintScroll(
   y += size * 0.2;
   g.font = `${size}px ${SIGN_FONT}`;
   for (const l of lines) {
-    y += size * 1.12;
+    y += size * (l ? 1.12 : 0.4);
+    if (!l) continue;
     g.save();
     g.translate(margin + (rand() - 0.5) * size * 0.08, y);
     g.rotate((rand() - 0.5) * 0.01);
@@ -630,6 +657,8 @@ function paintLines(
   w: number,
   h: number,
   rand: () => number,
+  /** Fresh, even paint: no dry-brush streaks. */
+  fresh = false,
 ): void {
   const tc = document.createElement("canvas");
   tc.width = w;
@@ -665,7 +694,7 @@ function paintLines(
   // Dry brush: thin streaks wiped out of the paint, mostly along the line.
   t.globalCompositeOperation = "destination-out";
   t.lineCap = "round";
-  const n = Math.round(h * 1.4);
+  const n = fresh ? 0 : Math.round(h * 1.4);
   for (let k = 0; k < n; k++) {
     const sy = rand() * h;
     const sx = rand() * w;

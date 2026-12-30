@@ -6,7 +6,7 @@
 
 **v0.4.** Engine ported out of the prototype into `src/gl` and `src/sand`. Both Phase 2 gaps closed — scroll-driven camera and camera-following clipmap (§13). Measured numbers refreshed against the shipped engine: the §6.2 fill-in curve, the §7.3 wave sequence, and the §11 tier table, whose Cinematic DPR drops to 1.5. Tier auto-detection, a render cap and an unfocused throttle are built (§11). Swash reach now varies along the beach (§7.3). Verification gate restated against the tools that actually exist (§14).
 
-**v0.3.1.** Frame time measured: ~120fps vsync-capped on dev hardware even at maximum settings, so under 8.3ms worst case. The §6.3 props fork is resolved in favour of `gl_FragDepth`, and Cinematic becomes the desktop default. Performance drops from top risk to low-end tier calibration.
+**v0.3.1.** Frame time measured: ~120fps vsync-capped on dev hardware even at maximum settings, so under 8.3ms worst case. The §6.3 props fork is resolved in favour of `gl_FragDepth` (built differently in the end, see §6.3), and Cinematic becomes the desktop default. Performance drops from top risk to low-end tier calibration.
 
 **Changes from v0.2.** Rewritten against a working Phase 1 prototype. The renderer is raymarched, not rasterized — this reverses v0.2's central technical assumption and opens a real fork about props (§6.3). Erosion is now a mass-conserving slump model rather than decay (§6.2). Water is built and specified (§7). Performance is now the top risk because it has never been measured on real hardware (§11). Phases restated against actual status (§13).
 
@@ -40,7 +40,7 @@ A personal site set on a beach at low sun. Sand is a live, deformable surface th
 - **Accurate shadows.** Heightfield shadow marching for sand-on-sand; blob and contact shadows for props.
 - **Autonomous camera rotation.** The prototype's idle orbit drift is scaffolding and does not ship. Scroll owns the camera; an autonomous orbit fights it, destabilises text placement over a live scene, and makes the focus pull impossible to aim. Pointer parallax of a degree or two that eases back to rest is fine.
 - **A second visual system for focus pages.** Same scene, reduced.
-- **A game.** No free camera. *Revised:* there is now a controllable character, a small yellow bird visitors walk around the About beach (`src/about/walker.ts`), but walking stays optional: every place is also on the map and in the nav. The scrolling About described in §8 remains as `?walk=off` and for reduced motion.
+- **A game.** No free camera. *Revised:* there is now a controllable character, a small yellow bird visitors walk around the About beach (`src/about/walker.ts`), but walking stays optional: every place is also on the map and in the nav. Projects stand in a fenced plot, and every sign opens as a scroll read on the beach: the nav goes to the sign rather than to a page. The pages in §4 remain for direct links, search and reduced motion. The scrolling About described in §8 remains as `?walk=off` and for reduced motion.
 - **Sand persistence across sessions.** State lives in a texture and dies on reload.
 - **Effect parity on mobile.**
 - **A CMS.** Projects are code.
@@ -187,6 +187,8 @@ What the march has to get right, all learned the hard way:
 | **B. Raymarch props as SDFs** too | One pass, soft shadows onto sand for free | A recognisable car is hard as an SDF |
 
 **Resolved: option A.** Measured headroom on dev hardware is large enough that losing early-Z is affordable, and "a recognisable car" is a hard requirement that SDF modelling would turn into a time sink. Props rasterize against a depth buffer written from `tHit`.
+
+**As built (30 December 2026): neither, quite.** Props are drawn first, into colour, normal and depth textures plus a shadow map from the sun (`src/gl/props.ts`), and the march reads them as one more thing a ray can hit. That keeps early-Z, one copy of the lighting, and lets rays stop at a prop. It costs about 1-2 ms a frame at 1440x900, DPR 2, on dev hardware. The clay sprites, sign frames and planks all go through it (`src/props/`). The two consequences below were written for option A and no longer apply.
 
 Two consequences to carry into Phase 5. Depth must be written in *all* march exit paths, including the budget-exhaustion fallback, or props will punch through the far beach. And early-Z loss is a multiplier on fill rate, so it is the first thing to re-measure if the Standard tier misses budget.
 

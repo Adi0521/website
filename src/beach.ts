@@ -17,6 +17,7 @@ import { bindFullscreenTriangle, ShaderError } from "./gl/program";
 import { cameraBasis, groundHit, pixelRay, type CameraState } from "./gl/camera";
 import { pickTier, TIERS, type Tier } from "./gl/quality";
 import { BeachRenderer, type BirdProp, type CursorState } from "./gl/renderer";
+import type { PropScene } from "./gl/props";
 import { SandField, type FootStamp } from "./sand/field";
 import { planCatchUp, MAX_DT } from "./sand/catchup";
 import { DOMAIN, DEFAULT_SAND, DebugView, type SandConfig } from "./sand/params";
@@ -173,6 +174,8 @@ export class Beach {
 
   /** The avatar test (about/walker.ts): what to draw, and its pressing foot. */
   avatarProp: (() => BirdProp | null) | null = null;
+  /** The clay sprites and sign frames (props/sprites.ts). */
+  props: (() => PropScene | null) | null = null;
   footStamp: (() => FootStamp | null) | null = null;
   /** A short press on the sand that was not a drag, in world XZ. */
   onTap: ((x: number, z: number) => void) | null = null;
@@ -182,6 +185,18 @@ export class Beach {
    * across the beach as the view slid under it.
    */
   walkControls = false;
+  /** Two fingers are pinching the view: they are not on the sand. */
+  private pinching = false;
+  setPinching(on: boolean): void {
+    this.pinching = on;
+    this.ptr.down = false;
+    // Both ways, or the next mark is one long stripe from before the pinch.
+    this.ptr.inside = false;
+    this.ptr.prevX = this.ptr.x;
+    this.ptr.prevZ = this.ptr.z;
+    this.tap = null;
+    this.press = null;
+  }
   private press: { id: number; x: number; y: number; at: number } | null = null;
   private client = { x: 0, y: 0, movedAt: 0 };
 
@@ -461,7 +476,7 @@ export class Beach {
     this.renderer.render(
       this.field, this.pushedCamera(), this.config, this.waves, this.time,
       this.cursor(), this.view, this.focus, this.textProp?.() ?? null,
-      this.signProp?.() ?? null, this.avatarProp?.() ?? null,
+      this.signProp?.() ?? null, this.avatarProp?.() ?? null, this.props?.() ?? null,
     );
   }
 
@@ -575,7 +590,7 @@ export class Beach {
     this.renderer.render(
       this.field, this.pushedCamera(), this.config, this.waves, this.time,
       this.cursor(), this.view, this.focus, this.textProp?.() ?? null,
-      this.signProp?.() ?? null, this.avatarProp?.() ?? null,
+      this.signProp?.() ?? null, this.avatarProp?.() ?? null, this.props?.() ?? null,
     );
 
   };
@@ -586,7 +601,7 @@ export class Beach {
     // goes on eroding — waves still reach it, wind still fills it in — but
     // nothing new is written while there is text to read.
     if (this.focus > NO_BRUSH_ABOVE) return null;
-    if (!p.inside || !p.valid) return null;
+    if (!p.inside || !p.valid || this.pinching) return null;
     if (this.walkControls && !p.down && performance.now() - this.client.movedAt > 150) return null;
     const b = this.field.worldToField(p.x, p.z);
     if (!b) return null;
@@ -658,6 +673,7 @@ export class Beach {
       r.width / r.height,
       this.config.water,
     );
+    const entering = !this.ptr.inside;
     this.ptr.inside = true;
     // Valid means "on the ground and inside the patch". Outside it there is
     // nothing to press, and the cursor ring disappears to show where the
@@ -667,6 +683,12 @@ export class Beach {
     if (hit) {
       this.ptr.x = hit[0];
       this.ptr.z = hit[1];
+      // A touch arrives from nowhere: its mark starts here, not wherever the
+      // last one ended.
+      if (entering) {
+        this.ptr.prevX = hit[0];
+        this.ptr.prevZ = hit[1];
+      }
     }
   }
 
@@ -675,6 +697,7 @@ export class Beach {
 
     c.addEventListener("pointermove", (e) => this.track(e), { passive: true });
     c.addEventListener("pointerdown", (e) => {
+      if (this.pinching) return;
       // A click on a scroll is the scroll's, not the sand's. On touch it waits
       // for the finger to lift: the same touch may be the start of a page
       // scroll, and swiping past a sign must not open it.

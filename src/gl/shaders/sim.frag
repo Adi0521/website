@@ -142,7 +142,10 @@ void main(){
   vec2 fp = p - uFoot.xy*vec2(uAspect,1.0);
   fp = vec2(abs(fp.x*uFootDir.y - fp.y*uFootDir.x), dot(fp, uFootDir));
   float fd = min(sdSeg(fp, vec2(0.0), vec2(0.0,0.0085)),
-                 sdSeg(fp, vec2(0.0), vec2(0.0048,0.0062)))/max(uFoot.z,1e-5);
+                 sdSeg(fp, vec2(0.0), vec2(0.0048,0.0062)));
+  // no heading: a plain round mark, from the toy car's tyres.
+  if(dot(uFootDir,uFootDir) < 0.5) fd = length(p - uFoot.xy*vec2(uAspect,1.0));
+  fd /= max(uFoot.z,1e-5);
   float fOn = step(1e-5, uFoot.w);
   float fCore = fOn*exp(-fd*fd*2.2);
   float fRing = fOn*exp(-pow((fd-1.18)*3.0, 2.0));

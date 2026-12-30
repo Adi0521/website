@@ -4,9 +4,11 @@
  * Two layouts:
  *
  *   default       visitors walk a bird round a compact beach
- *                 (src/about/walker.ts): work along the water to the right,
- *                 then the timeline as a trail curving up the beach; resume
- *                 and contact to the left.
+ *                 (src/about/walker.ts): the top projects in a fenced
+ *                 plot to the right, then the timeline as a trail curving up
+ *                 the beach, then the other projects in a plot of their own;
+ *                 resume and contact to the left. Every sign is read off its
+ *                 own scroll, so nothing here leaves the beach.
  *   ?walk=off     the earlier layout: scrolling backs the camera up the beach
  *                 past the timeline. Reduced motion always gets this one, held
  *                 static (PRD §12), so it has to keep working.
@@ -20,7 +22,8 @@
  */
 
 import { MILESTONES } from "./milestones";
-import { PROJECTS } from "../routes/projects";
+import { OTHER_PROJECTS, TOP_PROJECTS, type Project } from "../routes/projects";
+import { CONTACT_LINKS, JOBS } from "../routes/resume";
 
 export const WALK =
   typeof location !== "undefined" &&
@@ -29,31 +32,91 @@ export const WALK =
 
 if (WALK) document.documentElement.dataset.walk = "avatar";
 
+/** What is written on a sign's scroll. A newline in `body` starts a new line. */
+export interface SignScroll {
+  title: string;
+  sub: string;
+  body: string;
+  /** Shown as real links while the scroll is open: ink cannot be clicked. */
+  links?: { label: string; href: string }[];
+}
+
 export interface WalkSign {
   x: number;
   z: number;
   /** Lines on the board: one is a section heading, more is a full board. */
   lines: string[];
   yaw: number;
-  /** Where opening it goes. */
-  href?: string;
-  /** Index into MILESTONES, for the signs that carry a scroll. */
+  /** Every sign but the Timeline heading has one. */
+  scroll?: SignScroll;
+  /** The page with the same content. A link to it, followed from the beach,
+   *  goes to this sign instead. */
+  path?: string;
+  /** Index into MILESTONES, for the timeline's signs. */
   milestone?: number;
-  /** Which local side the scroll hangs on: +1 right, -1 left. */
-  scrollSide?: number;
-  /** Name for the jump links. */
+  /** Name for the map. */
   jump?: string;
+  /** Index into PLOTS, for the projects. */
+  plot?: number;
 }
 
 /** Where the avatar starts, and the box it may walk in. The low edge of z is
  *  in the swash, so waves send it running; the high one keeps the camera on the
  *  sloped part of the beach (scroll.ts, endZ). */
 export const START = { x: 0, z: 2.5 };
-export const BOUNDS = { x0: -3.4, x1: 11.8, z0: 1.0, z1: 7 };
+export const BOUNDS = { x0: -3.4, x1: 21.5, z0: 1.0, z1: 7 };
+
+/** A fenced plot of projects (common/fence.glsl draws the fence). */
+export interface Plot {
+  label: string;
+  /** Corners, and the gap in the landward side to walk in by. */
+  fence: { x0: number; z0: number; x1: number; z1: number; gate0: number; gate1: number };
+  /** Where to stand to see most of it: just in at the gate. */
+  spot: { x: number; z: number };
+  projects: Project[];
+  /** Sign to sign along the beach. Alternate ones stand a row further up it,
+   *  so each has clear sand round it and none hides another. */
+  step: number;
+}
+
+const plot = (label: string, projects: Project[], x0: number, step: number): Plot => {
+  const x1 = x0 + 1.65 + (projects.length - 1) * step;
+  const mid = (x0 + x1) / 2;
+  return {
+    label, projects, step,
+    fence: { x0, z0: 2.0, x1, z1: 4.9, gate0: mid - 0.32, gate1: mid + 0.32 },
+    spot: { x: mid, z: 4.4 },
+  };
+};
+/** Rows of signs within a plot, and how far its first is from the fence. */
+const ROWS = [2.75, 3.85];
+const INSET = 0.75;
+
+export const PLOTS: Plot[] = [
+  // Its near corner is in the opening frame.
+  plot("Projects", TOP_PROJECTS, 0.8, 0.88),
+  // A little further than everything else, past the timeline's end.
+  plot("Other projects", OTHER_PROJECTS, 14.6, 0.6),
+];
+
+const plotSigns = (k: number): WalkSign[] => PLOTS[k]!.projects.map((p, i) => ({
+  x: PLOTS[k]!.fence.x0 + INSET + i * PLOTS[k]!.step,
+  z: ROWS[i % 2]!,
+  lines: [p.tag.toUpperCase(), p.title],
+  yaw: i % 2 ? 0.08 : -0.08,
+  path: `/work/${p.slug}`,
+  plot: k,
+  scroll: { title: p.title, sub: p.stack.slice(0, 4).join(" \u00b7 "), body: p.story, links: p.links },
+}));
+
+/** Places that are not signs, as the map and walker number them. Plot k is
+ *  AT_PLOT - k. */
+export const AT_START = -1;
+export const AT_PLOT = -2;
 
 /** The timeline's curve: along the beach, bending up it. `i` may be fractional. */
 const trailAt = (i: number): { x: number; z: number } => ({
-  x: 6.0 + i * 0.86,
+  x: 7.0 + i * 0.86,
   z: 3.3 + 1.9 * Math.sin((i / Math.max(1, MILESTONES.length - 1)) * (Math.PI / 2)),
 });
 /** Signs stand this far seaward of the trail. */
@@ -61,16 +124,8 @@ const SIGN_BACK = 0.5;
 
 /** Every sign, in the order the mouse wheel's guided walk visits them. */
 export const WALK_SIGNS: WalkSign[] = [
-  // Its edge is in the opening frame on a desktop screen.
-  { x: 0.82, z: 2.35, lines: ["Work"], yaw: 0, href: "/work", jump: "Work" },
-  ...PROJECTS.map((p, i): WalkSign => ({
-    x: 1.85 + i * 1.05,
-    z: i % 2 ? 2.35 : 2.6,
-    lines: ["PROJECT", p.title, "Read more"],
-    yaw: i % 2 ? 0.08 : -0.08,
-    href: `/work/${p.slug}`,
-  })),
-  { x: 5.05, z: 2.55, lines: ["Timeline"], yaw: 0, jump: "Timeline" },
+  ...plotSigns(0),
+  { x: 6.0, z: 2.55, lines: ["Timeline"], yaw: 0, jump: "Timeline" },
   ...MILESTONES.map((m, i): WalkSign => {
     const p = trailAt(i);
     return {
@@ -79,15 +134,41 @@ export const WALK_SIGNS: WalkSign[] = [
       lines: [m.label.toUpperCase(), m.org, m.role],
       yaw: i % 2 ? 0.08 : -0.08,
       milestone: i,
-      scrollSide: 1,
+      scroll: { title: m.org, sub: `${m.label} \u00b7 ${m.role}`, body: m.story },
     };
   }),
-  { x: -1.45, z: 2.5, lines: ["Resume"], yaw: 0, href: "/resume", jump: "Resume" },
-  { x: -2.5, z: 2.4, lines: ["Contact"], yaw: 0, href: "/contact", jump: "Contact" },
+  ...plotSigns(1),
+  {
+    x: -1.45, z: 2.5, lines: ["Resume"], yaw: 0, path: "/resume", jump: "Resume",
+    scroll: {
+      title: "Resume",
+      sub: "CS + Bioengineering, Illinois",
+      body: JOBS.map((j) => `${j.org}, ${j.dates.replace(/ \d{4}(?= –)/, (y) => (j.dates.endsWith(y) ? "" : y))}`).join("\n"),
+      links: [{ label: "Read it in full", href: "/resume" }],
+    },
+  },
+  {
+    x: -2.5, z: 2.4, lines: ["Contact"], yaw: 0, path: "/contact", jump: "Contact",
+    scroll: {
+      title: "Contact",
+      sub: "Say hello",
+      body: "The best places to find me are the buttons below.",
+      links: CONTACT_LINKS,
+    },
+  },
 ];
 
 /** Where the avatar stands to read sign `s`: square in front, clear of it. */
 export const readingSpot = (s: WalkSign): { x: number; z: number } => ({ x: s.x, z: s.z + 0.5 });
+
+/** The little car: the one sprite that drives about, so it is never in the way. */
+export const CAR_PATH = "/work/car";
+/** How far a sign and the sprite to its left reach either side of its middle. */
+export const wallOf = (s: WalkSign): [number, number] => {
+  const sprite = (s.plot !== undefined || s.milestone !== undefined) && s.path !== CAR_PATH;
+  const hangs = s.lines.length > 1;
+  return [sprite ? -0.5 : hangs ? -0.24 : -0.22, hangs ? 0.335 : 0.22];
+};
 
 /** Centre of milestone `i`'s pair of prints. */
 export function printCentre(i: number, trailX: number): { x: number; z: number } {
@@ -102,4 +183,29 @@ export function printHeading(i: number): number {
   const a = trailAt(i - 0.5);
   const b = trailAt(i + 0.5);
   return Math.atan2(a.x - b.x, b.z - a.z);
+}
+
+/** A fence as straight runs, corner to corner: x, z, x, z. */
+export const fenceRuns = ({ x0, z0, x1, z1, gate0, gate1 }: Plot["fence"]): [number, number, number, number][] => [
+  [x0, z0, x1, z0], [x0, z0, x0, z1], [x1, z0, x1, z1],
+  [x0, z1, gate0, z1], [gate1, z1, x1, z1],
+];
+const RUNS = PLOTS.flatMap((p) => fenceRuns(p.fence));
+
+/** The plot nearest `x`. They are too far apart to be in view together. */
+export const plotNear = (x: number): Plot =>
+  PLOTS.reduce((a, b) => (Math.abs(b.spot.x - x) < Math.abs(a.spot.x - x) ? b : a));
+
+/** Distance to the nearest fence, and the direction straight away from it. */
+export function fromFence(x: number, z: number): { d: number; nx: number; nz: number } {
+  let best = { d: Infinity, nx: 0, nz: 1 };
+  for (const [ax, az, bx, bz] of RUNS) {
+    const dx = x - Math.min(bx, Math.max(ax, x));
+    const dz = z - Math.min(bz, Math.max(az, z));
+    const d = Math.hypot(dx, dz);
+    if (d >= best.d) continue;
+    // Standing exactly on it: landward, whichever way it runs.
+    best = d < 1e-4 ? { d, nx: ax === bx ? 1 : 0, nz: ax === bx ? 0 : 1 } : { d, nx: dx / d, nz: dz / d };
+  }
+  return best;
 }

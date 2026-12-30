@@ -4,10 +4,11 @@
  * What its body does about it is bird.ts. Here is where it goes:
  *
  *   tap / click sand   walk there       (drag still draws; see Beach.onTap)
- *   tap a sign         walk up and open it (mount.ts)
+ *   tap a sign         walk up and unroll its scroll (mount.ts)
  *   arrows / WASD      walk
  *   Enter              open the sign being stood at
  *   wheel              guided walk, one sign per flick
+ *   pinch, + and -     zoom         (also buttons, and ctrl + wheel)
  *   the map (M)        pick a place: it flies there, or walks if near (map.ts)
  *
  * The camera keeps ONE heading and moves slowly: a follow camera that swings
@@ -20,7 +21,7 @@ import { DEFAULT_SCROLL } from "../scroll";
 import { beachHeight } from "../sand/params";
 import { Bird } from "./bird";
 import { BeachMap } from "./map";
-import { BOUNDS, START, WALK_SIGNS, readingSpot } from "./layout";
+import { AT_PLOT, AT_START, BOUNDS, PLOTS, START, WALK_SIGNS, fromFence, readingSpot, wallOf } from "./layout";
 
 /** World units per second. Long trips run, so none takes much over 3s. */
 const WALK_SPEED = 1.15;
@@ -41,20 +42,28 @@ const LOW = { elevation: DEFAULT_CAMERA.elevation, distance: DEFAULT_CAMERA.dist
 /** A narrow screen backs the opening off, so the bird does not fill it and the
  *  name behind has room (mount.ts sizes the name to what is left). */
 export function openingDistance(aspect: number): number {
-  return LOW.distance + 1.3 * clamp((1.05 - aspect) / 0.55, 0, 1);
+  return LOW.distance + 0.4 + 1.3 * narrow(aspect);
 }
-/** The heading the default page opens on, which the name is centred for. */
-const AZIMUTH = DEFAULT_CAMERA.azimuth - DEFAULT_SCROLL.arc / 2;
-const HIGH = { elevation: 0.42, distance: 3.0 };
+/** 0 on a wide window, 1 on a phone held upright. */
+const narrow = (aspect: number): number => clamp((1.05 - aspect) / 0.55, 0, 1);
+/** The one heading the camera keeps, which the name is centred for. */
+export const AZIMUTH = DEFAULT_CAMERA.azimuth - DEFAULT_SCROLL.arc / 2;
+const HIGH = { elevation: 0.42, distance: 3.5 };
+/** How far the visitor may zoom, as a multiple of those distances. Further out,
+ *  more signs come into view than the shader draws. */
+const ZOOM = { near: 0.5, far: 1.45, step: 1.25 };
 /** The look point sits this far seaward of the avatar. */
 const LOOK_AHEAD = 0.5;
 const CAMERA_EASE = 3.2;
 
 /** A sign this close is the one being stood at. */
 const NEAR = 0.75;
-/** Half width of a board, and the clearance the avatar keeps from it. */
-const BOARD = 0.2;
+/** The clearance the avatar keeps from a sign. */
 const CLEAR = 0.1;
+
+/** Fences are for people: this near one it flutters up and over, this high. */
+const HOP_REACH = 0.27;
+const HOP_HEIGHT = 0.21;
 
 const KEYS: Record<string, [number, number]> = {
   ArrowUp: [0, -1], KeyW: [0, -1],
@@ -66,10 +75,16 @@ const KEYS: Record<string, [number, number]> = {
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
 const smooth = (t: number): number => t * t * (3 - 2 * t);
 
+/** Where to stand at a place: a sign by index, or one of layout.ts's AT_s. */
+const spotOf = (i: number): { x: number; z: number } => {
+  const s = WALK_SIGNS[i];
+  return s ? readingSpot(s) : (PLOTS[AT_PLOT - i]?.spot ?? START);
+};
+
 export interface WalkerHooks {
-  /** Open sign `i` (a scroll or a page). */
+  /** Open sign `i`'s scroll. */
   open(i: number): void;
-  /** A milestone scroll is being read: hold still. */
+  /** A scroll is being read: hold still. */
   reading(): boolean;
   /** Stop reading. */
   close(): void;
@@ -94,10 +109,16 @@ export class Walker {
   private camX = START.x;
   private camZ = START.z - LOOK_AHEAD;
   private lift = 0;
+  /** The visitor's zoom, eased, and what it is heading for. */
+  private zoom = 1;
+  private zoomTo = 1;
+  private zoomButtons: HTMLButtonElement[] = [];
 
   private readonly bird = new Bird();
   /** In the air between two places: which half, how long, which way. */
-  private flight: { up: boolean; t: number; to: number; dir: number } | null = null;
+  private flight: { up: boolean; t: number; to: number; dir: number; arrive: (() => void) | null } | null = null;
+  /** Off the ground over a fence. */
+  private hopping = false;
   /** Where it was standing when a wave chased it off; it goes back after. */
   private post: { x: number; z: number } | null = null;
 
@@ -136,7 +157,13 @@ export class Walker {
     on<KeyboardEvent>(window, "keydown", (e) => this.onKey(e));
     on<KeyboardEvent>(window, "keyup", (e) => this.keys.delete(e.code));
     on(window, "blur", () => this.keys.clear());
-    on<WheelEvent>(window, "wheel", (e) => this.onWheel(e));
+    const wheel = (e: WheelEvent) => this.onWheel(e);
+    addEventListener("wheel", wheel, { passive: false }); // it stops ctrl + wheel
+    offs.push(() => removeEventListener("wheel", wheel));
+    this.zoomButtons = Array.from(container.querySelectorAll<HTMLButtonElement>("[data-zoom]"));
+    for (const b of this.zoomButtons) on(b, "click", () => this.zoomBy(ZOOM.step ** -Number(b.dataset.zoom)));
+    this.zoomBy(1);
+    this.bindPinch(on);
     this.map = new BeachMap(container, {
       position: () => ({ x: this.x, z: this.z }),
       onToggle: (open) => {
@@ -156,7 +183,58 @@ export class Walker {
     this.detach = () => offs.forEach((off) => off());
   }
 
+  /** Multiplies how far back the camera stands. */
+  private zoomBy(k: number): void {
+    this.zoomTo = clamp(this.zoomTo * k, ZOOM.near, ZOOM.far);
+    for (const b of this.zoomButtons) {
+      // Not `disabled`: that would drop the keyboard's focus at the last step.
+      const end = Number(b.dataset.zoom) > 0 ? ZOOM.near : ZOOM.far;
+      b.setAttribute("aria-disabled", String(Math.abs(this.zoomTo - end) < 1e-3));
+    }
+  }
+
+  /** Two fingers on the sand, or Safari's own trackpad pinch. Chrome and
+   *  Firefox report a trackpad pinch as ctrl + wheel (onWheel). */
+  private bindPinch(on: <T extends Event>(t: EventTarget, type: string, fn: (e: T) => void) => void): void {
+    const canvas = this.beach.gl.canvas as HTMLCanvasElement;
+    const touches = new Map<number, [number, number]>();
+    const spread = (): number => {
+      const [a, b] = [...touches.values()];
+      return a && b ? Math.hypot(a[0] - b[0], a[1] - b[1]) : 0;
+    };
+    on<PointerEvent>(canvas, "pointerdown", (e) => {
+      if (e.pointerType !== "touch") return;
+      touches.set(e.pointerId, [e.clientX, e.clientY]);
+      if (touches.size === 2) this.beach.setPinching(true);
+    });
+    on<PointerEvent>(window, "pointermove", (e) => {
+      if (!touches.has(e.pointerId)) return;
+      const was = spread();
+      touches.set(e.pointerId, [e.clientX, e.clientY]);
+      const now = spread();
+      if (touches.size === 2 && was > 0 && now > 0 && !this.hooks.reading()) this.zoomBy(was / now);
+    });
+    const lift = (e: PointerEvent) => {
+      // Until both are up, or the last finger would be left drawing.
+      if (touches.delete(e.pointerId) && !touches.size) this.beach.setPinching(false);
+    };
+    on<PointerEvent>(window, "pointerup", lift);
+    on<PointerEvent>(window, "pointercancel", lift);
+    let scale = 1;
+    on(canvas, "gesturestart", (e) => {
+      e.preventDefault();
+      scale = 1;
+    });
+    on<Event & { scale: number }>(canvas, "gesturechange", (e) => {
+      e.preventDefault();
+      if (!touches.size && !this.hooks.reading()) this.zoomBy(scale / e.scale);
+      scale = e.scale;
+    });
+  }
+
   unmount(): void {
+    this.beach.setPinching(false);
+    this.zoomButtons = [];
     this.detach?.();
     this.detach = null;
     this.map?.dispose();
@@ -175,8 +253,11 @@ export class Walker {
 
   /** Walks to a point; `arrive` runs once there, unless something interrupts. */
   goTo(x: number, z: number, arrive: (() => void) | null = null): void {
-    const gx = clamp(x, BOUNDS.x0, BOUNDS.x1);
-    const gz = clamp(z, BOUNDS.z0, BOUNDS.z1);
+    // Never to a stop on the fence itself.
+    const f = fromFence(x, z);
+    const off = Math.max(0, HOP_REACH + 0.04 - f.d);
+    const gx = clamp(x + f.nx * off, BOUNDS.x0, BOUNDS.x1);
+    const gz = clamp(z + f.nz * off, BOUNDS.z0, BOUNDS.z1);
     const trip = Math.hypot(gx - this.x, gz - this.z);
     this.goal = { x: gx, z: gz, speed: clamp(trip / TRIP_SECONDS, WALK_SPEED, RUN_SPEED), arrive };
     this.stuck = 0;
@@ -193,15 +274,12 @@ export class Walker {
   }
 
   /** Goes to a place picked on the map: on foot if it is right here. */
-  private travel(i: number): void {
-    const s = WALK_SIGNS[i];
-    const to = s ? readingSpot(s) : START;
-    if (Math.hypot(to.x - this.x, to.z - this.z) > 1.3) this.fly(i);
-    else if (s) this.goToSign(i);
-    else {
-      this.stop = -1;
-      this.goTo(START.x, START.z);
-    }
+  travel(i: number, arrive: (() => void) | null = null): void {
+    const to = spotOf(i);
+    if (this.flight || Math.hypot(to.x - this.x, to.z - this.z) > 1.3) return this.fly(i, arrive);
+    if (this.hooks.reading()) this.hooks.close();
+    this.stop = Math.max(i, AT_START);
+    this.goTo(to.x, to.z, arrive);
   }
 
   /**
@@ -209,28 +287,30 @@ export class Walker {
    * The camera cuts rather than chasing it — a fast sweep across the beach is
    * the part that makes people queasy.
    */
-  private fly(i: number): void {
-    if (this.flight) return;
+  private fly(i: number, arrive: (() => void) | null): void {
+    if (this.flight) {
+      // Changed its mind on the way up; coming down is too late.
+      if (this.flight.up) this.flight = { ...this.flight, to: i, arrive };
+      return;
+    }
     if (this.hooks.reading()) this.hooks.close();
-    const s = WALK_SIGNS[i];
-    const dx = (s ? s.x : START.x) - this.x;
+    const dx = spotOf(i).x - this.x;
     this.goal = null;
     this.post = null;
     this.vx = this.vz = 0;
-    this.flight = { up: true, t: 0, to: i, dir: Math.sign(dx) || 1 };
+    this.flight = { up: true, t: 0, to: i, dir: Math.sign(dx) || 1, arrive };
   }
 
   /** Puts it, and the camera, at place `i`. */
   private land(i: number): void {
-    const s = WALK_SIGNS[i];
-    const to = s ? readingSpot(s) : START;
+    const to = spotOf(i);
     this.x = to.x;
     this.z = to.z;
-    this.stop = i;
+    this.stop = Math.max(i, AT_START);
     this.camX = this.x;
     this.camZ = this.z - LOOK_AHEAD;
     this.lift = this.wantedLift();
-    this.hasWalked ||= i >= 0;
+    this.hasWalked ||= i !== AT_START;
     this.bird.stand(this);
     this.placeCamera();
   }
@@ -260,6 +340,7 @@ export class Walker {
     if (u >= 1) {
       this.flight = null;
       this.bird.stand(this);
+      f.arrive?.();
     }
   }
 
@@ -316,6 +397,10 @@ export class Walker {
       this.keys.add(e.code);
       return;
     }
+    if (["Equal", "NumpadAdd", "Minus", "NumpadSubtract"].includes(e.code)) {
+      if (!this.hooks.reading()) this.zoomBy(e.code === "Equal" || e.code === "NumpadAdd" ? 1 / ZOOM.step : ZOOM.step);
+      return;
+    }
     // Enter on a focused link or button is that control's own.
     if (e.key === "Enter" && !(e.target as Element | null)?.closest?.("a, button")) {
       if (this.hooks.reading()) this.hooks.close();
@@ -329,7 +414,13 @@ export class Walker {
    * or a full step's time has passed.
    */
   private onWheel(e: WheelEvent): void {
-    if (this.paused || e.ctrlKey) return; // ctrl: pinch zoom
+    if (this.paused) return;
+    if (e.ctrlKey) {
+      e.preventDefault(); // or the browser zooms the page as well
+      const d = e.deltaMode === 1 ? e.deltaY * 30 : e.deltaY;
+      if (!this.hooks.reading()) this.zoomBy(Math.exp(clamp(d, -40, 40) * 0.008));
+      return;
+    }
     const now = performance.now();
     const quiet = now - this.wheelLast > 160;
     this.wheelLast = now;
@@ -344,11 +435,17 @@ export class Walker {
     if (next < 0) {
       this.stop = -1;
       this.goTo(START.x, START.z);
-    } else this.goToSign(next);
+      return;
+    }
+    // From one end of the beach to the other is a flight, not a walk.
+    const to = spotOf(next);
+    if (Math.hypot(to.x - this.x, to.z - this.z) > 6) this.travel(next);
+    else this.goToSign(next);
   }
 
   update(dt: number): void {
     if (!this.detach) return;
+    this.zoom += (this.zoomTo - this.zoom) * (1 - Math.exp(-9 * dt));
     if (this.goal || this.keys.size || this.flight) this.rising = true;
     if (this.rising) this.sit = Math.max(0, this.sit - dt / STAND);
     if (this.flight) {
@@ -401,7 +498,7 @@ export class Walker {
     this.avoidSigns(dt, speed, wx !== 0 || wz !== 0);
 
     const moved = Math.hypot(this.x - px, this.z - pz);
-    if (this.goal && dt > 0 && this.sit <= 0.25) this.stuck = moved / dt < 0.12 ? this.stuck + dt : 0;
+    if (this.goal && dt > 0 && !held && this.sit <= 0.25) this.stuck = moved / dt < 0.12 ? this.stuck + dt : 0;
     if (moved > 1e-4) {
       // Turns quickly, never snaps.
       const t = 1 - Math.exp(-12 * dt);
@@ -411,7 +508,12 @@ export class Walker {
       this.hx /= l;
       this.hz /= l;
     }
-    this.pose(dt, 0, 0, 0, moved);
+    const over = this.overFence();
+    if (this.hopping && !over) this.bird.stand(this);
+    this.hopping = over > 0;
+    this.pose(dt, HOP_HEIGHT * over, Math.min(1, over * 4), 0, moved);
+    // Let go of the keys halfway over: carry on to whichever side is nearer.
+    if (over && !this.goal && !this.keys.size && !held) this.goTo(this.x, this.z);
 
     this.near = -1;
     let best = NEAR;
@@ -425,11 +527,21 @@ export class Walker {
     });
 
     const ck = 1 - Math.exp(-CAMERA_EASE * dt);
-    this.camX += (this.x + this.vx * 0.2 - this.camX) * ck;
+    // A phone's frame is barely as wide as a sign and its sprite together, so
+    // it centres on the pair of them.
+    const at = WALK_SIGNS[this.near];
+    const [l, right] = at ? wallOf(at) : [0, 0];
+    const aside = ((l + right) / 2) * narrow(innerWidth / innerHeight);
+    this.camX += (this.x + aside + this.vx * 0.2 - this.camX) * ck;
     this.camZ += (this.z - LOOK_AHEAD - this.camZ) * ck;
     this.lift += (this.wantedLift() - this.lift) * (1 - Math.exp(-1.8 * dt));
     this.placeCamera();
     this.updateHint();
+  }
+
+  /** 0 clear of the fence, 1 right over it. */
+  private overFence(): number {
+    return smooth(clamp((HOP_REACH - fromFence(this.x, this.z).d) / (HOP_REACH - 0.05), 0, 1));
   }
 
   private wantedLift(): number {
@@ -442,18 +554,20 @@ export class Walker {
     cam.target = [this.camX, beachHeight(this.camZ, this.beach.config.water), this.camZ];
     cam.azimuth = AZIMUTH;
     cam.elevation = LOW.elevation + (HIGH.elevation - LOW.elevation) * this.lift;
-    const low = openingDistance(innerWidth / innerHeight);
-    cam.distance = low + (HIGH.distance - low) * this.lift;
+    const aspect = innerWidth / innerHeight;
+    const low = openingDistance(aspect), high = HIGH.distance + 1.25 * narrow(aspect);
+    cam.distance = (low + (high - low) * this.lift) * this.zoom;
   }
 
   /**
-   * Boards are walls as wide as they are drawn. Pushed out of one, the avatar
+   * Signs are walls as wide as what stands there. Pushed out of one, the avatar
    * also slides toward its nearer end, so a path straight through a sign goes
    * round it instead of stopping against it.
    */
   private avoidSigns(dt: number, speed: number, walking: boolean): void {
     for (const s of WALK_SIGNS) {
-      const nx = clamp(this.x, s.x - BOARD, s.x + BOARD);
+      const [l, r] = wallOf(s);
+      const nx = clamp(this.x, s.x + l, s.x + r);
       const dx = this.x - nx;
       const dz = this.z - s.z;
       const d = Math.hypot(dx, dz);
@@ -464,7 +578,7 @@ export class Walker {
       }
       this.x = nx + (dx / d) * CLEAR;
       this.z = s.z + (dz / d) * CLEAR;
-      if (walking) this.x += (this.x >= s.x ? 1 : -1) * speed * dt;
+      if (walking) this.x += (this.x >= s.x + (l + r) / 2 ? 1 : -1) * speed * dt;
     }
   }
 
@@ -474,8 +588,8 @@ export class Walker {
     if (!this.hint) return;
     const s = WALK_SIGNS[this.near];
     const text = this.hooks.reading()
-      ? "Tap anywhere to close"
-      : s && this.hasWalked && !this.goal && !this.flight && (s.href || s.milestone !== undefined)
+      ? "" // a Close button stands here instead (mount.ts)
+      : s && this.hasWalked && !this.goal && !this.flight && s.scroll
         ? "Tap the sign to open it"
         : this.hasWalked
           ? ""

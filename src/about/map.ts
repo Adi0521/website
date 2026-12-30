@@ -12,12 +12,12 @@
  * down the left and the labels still have room.
  */
 
-import { START, WALK_SIGNS } from "./layout";
+import { AT_PLOT, AT_START, PLOTS, START, WALK_SIGNS, fenceRuns, type Plot } from "./layout";
 
 /** The part of the beach on the sheet, world units, and drawing units per
  *  world unit: a little more up the beach than along it, which is mostly
  *  length. page.css's .map-sheet aspect ratio is W / H. */
-const VIEW = { x0: -3.5, x1: 13.1, z0: -2.1, z1: 6.3 };
+const VIEW = { x0: -3.5, x1: 21.7, z0: -2.1, z1: 6.3 };
 const ALONG = 100;
 const UP = 118;
 const W = (VIEW.x1 - VIEW.x0) * ALONG;
@@ -71,12 +71,52 @@ function drawing(tall: boolean): string {
     return d;
   };
 
-  const route = line([START, ...WALK_SIGNS.slice(0, -2).map((s) => ({ x: s.x, z: s.z + 0.3 }))]
-    .map((p) => world(p.x, p.z)));
+  // The way round: past the first plot's gate, along the timeline, and on to
+  // the second's.
+  const [first, last] = [PLOTS[0]!, PLOTS[1]!];
+  const front = first.fence.z1 + 0.28;
+  const stops = [
+    START,
+    { x: first.fence.x0 - 0.35, z: front },
+    { x: first.spot.x, z: front },
+    { x: first.fence.x1 + 0.3, z: front },
+    ...WALK_SIGNS.filter((s) => s.milestone !== undefined || s.jump === "Timeline")
+      .map((s) => ({ x: s.x, z: s.z + 0.3 })),
+    { x: last.fence.x0, z: front },
+    { x: last.spot.x, z: front },
+  ].map((p) => ({ along: (p.x - VIEW.x0) * ALONG, up: (p.z - VIEW.z0) * UP }));
+  // Rounded off: each stop pulls the curve, the midpoints are on it.
+  let route = `M${pt(stops[0]!.along, stops[0]!.up)}`;
+  stops.slice(1, -1).forEach((p, i) => {
+    const n = stops[i + 2]!;
+    const end = i === stops.length - 3 ? n : { along: (p.along + n.along) / 2, up: (p.up + n.up) / 2 };
+    route += `Q${pt(p.along, p.up)} ${pt(end.along, end.up)}`;
+  });
+
+  // The plots: raked ground, two rails, and a post every so often.
+  let ground = "";
+  let rails = "";
+  let posts = "";
+  let raked = "";
+  for (const { fence } of PLOTS) {
+    const { x0, z0, x1, z1 } = fence;
+    ground += `M${[[x0, z0], [x1, z0], [x1, z1], [x0, z1]].map(([x, z]) => world(x!, z!)).join("L")}Z`;
+    for (const [ax, az, bx, bz] of fenceRuns(fence)) {
+      rails += line([world(ax, az), world(bx, bz)]);
+      const count = Math.max(1, Math.round(Math.hypot(bx - ax, bz - az) / 0.33));
+      for (let k = 0; k <= count; k++) {
+        const [a, b] = world(ax + ((bx - ax) * k) / count, az + ((bz - az) * k) / count).split(" ").map(Number);
+        const tip = 2.5 * Math.sin(k * 2.7 + ax);
+        posts += `M${(a! + tip).toFixed(1)} ${(b! - 14).toFixed(1)}L${a} ${b! + 6}`;
+      }
+    }
+    for (let z = z0 + 0.16; z < z1 - 0.05; z += 0.16) raked += line([world(x0 + 0.12, z), world(x1 - 0.12, z)]);
+  }
+
   const spur = line([START, ...WALK_SIGNS.slice(-2).map((s) => ({ x: s.x, z: s.z + 0.3 }))]
     .map((p) => world(p.x, p.z)));
 
-  const [nx, ny] = world(tall ? 0.3 : -0.9, -0.95).split(" ");
+  const [nx, ny] = world(tall ? 2.6 : -0.9, -0.95).split(" ");
   const name = `<text x="${nx}" y="${ny}" text-anchor="middle" dominant-baseline="middle"
     ${tall ? `transform="rotate(-90 ${nx} ${ny})"` : ""}>Adi Kewalram</text>`;
 
@@ -85,11 +125,13 @@ function drawing(tall: boolean): string {
     <g clip-path="url(#${id})">
       <rect class="map-sand" width="${w}" height="${h}"/>
       <path class="map-sea" d="${sea}"/>
-      <path class="map-crest" d="${strokes(34, 30, 270, 46, 14)}"/>
+      <path class="map-crest" d="${strokes(50, 30, 270, 46, 14)}"/>
       <path class="map-foam" d="${line(shore(4))}"/>
       <path class="map-foam faint" d="${line(shore(20))}"/>
-      <path class="map-ripple" d="${strokes(34, 760, 970, 70, 9)}"/>
+      <path class="map-ripple" d="${strokes(50, 760, 970, 70, 9)}"/>
       <path class="map-route" d="${route}"/><path class="map-route" d="${spur}"/>
+      <path class="map-plot" d="${ground}"/><path class="map-raked" d="${raked}"/>
+      <path class="map-rail" d="${rails}"/><path class="map-post" d="${posts}"/>
       ${name}
     </g>
   </svg>`;
@@ -100,13 +142,27 @@ export function mapMarkup(): string {
   const pin = (i: number, label: string, x: number, z: number, kind: string, full = label) =>
     `<li><button type="button" class="pin ${kind}" data-place="${i}" style="${frac(x, z)}"
        ${full === label ? "" : `aria-label="${esc(full)}"`}><span>${esc(label)}</span></button></li>`;
+  // A plot's name, then its projects, listed inside the fence: there is no room
+  // to write each at its own sign. Hence the list carries the fence's corners.
+  const plotPins = (p: Plot, k: number): string => {
+    const { x0, z0, x1, z1 } = p.fence;
+    const at = (n: string, v: number, lo: number, hi: number) => `--${n}:${((v - lo) / (hi - lo)).toFixed(4)}`;
+    return `${pin(AT_PLOT - k, p.label, p.spot.x, z0 - 0.4, "plot")}
+      <li class="plot-names" style="${[
+        at("x0", x0, VIEW.x0, VIEW.x1), at("x1", x1, VIEW.x0, VIEW.x1),
+        at("z0", z0, VIEW.z0, VIEW.z1), at("z1", z1, VIEW.z0, VIEW.z1),
+        `--cols:${p.projects.length > 6 ? 2 : 1}`,
+      ].join(";")}"><ol aria-label="${esc(p.label)}">
+        ${WALK_SIGNS.map((s, i) => (s.plot === k ? pin(i, s.lines[1]!, s.x, s.z, "project") : "")).join("")}
+      </ol></li>`;
+  };
   return `
     <dialog class="map" aria-labelledby="map-title">
       <div class="map-sheet">
         ${drawing(false)}${drawing(true)}
         <h2 id="map-title" class="visually-hidden">Map of the beach</h2>
         <ol>
-          ${pin(-1, "Start", START.x, START.z, "place")}
+          ${pin(AT_START, "Start", START.x, START.z, "place")}
           ${WALK_SIGNS.map((s, i) => {
             if (s.milestone !== undefined) {
               return pin(i, s.lines[1]!, s.x, s.z, "step",
@@ -114,8 +170,9 @@ export function mapMarkup(): string {
             }
             return s.jump
               ? pin(i, s.jump, s.x, s.z, "place")
-              : pin(i, s.lines[1]!, s.x, s.z, "project");
+              : "";
           }).join("")}
+          ${PLOTS.map((p, k) => plotPins(p, k)).join("")}
         </ol>
         <p class="you" aria-hidden="true">
           <svg viewBox="0 0 40 40">
@@ -138,7 +195,7 @@ export interface MapHooks {
   position(): { x: number; z: number };
   /** The map opened or closed. */
   onToggle(open: boolean): void;
-  /** Go to sign `i`; -1 is the start. */
+  /** Go to sign `i`, or one of layout.ts's AT_ places. */
   go(i: number): void;
 }
 
@@ -183,6 +240,8 @@ export class BeachMap {
     this.dialog.querySelector<HTMLElement>(".you")!.style.cssText = frac(x, z);
     this.hooks.onToggle(true);
     this.dialog.showModal();
+    // A tall sheet can be longer than the screen: start where the bird is.
+    this.dialog.querySelector(".you")!.scrollIntoView({ block: "center" });
   }
 
   dispose(): void {

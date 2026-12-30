@@ -28,7 +28,7 @@ import simSrc from "../gl/shaders/sim.frag";
 export interface FootStamp {
   x: number;
   z: number;
-  /** The way the toes point. */
+  /** The way the toes point, or 0, 0 for a plain round mark. */
   hx: number;
   hz: number;
   /** Half width of a toe. */
