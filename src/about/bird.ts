@@ -31,6 +31,8 @@ export interface BirdMotion {
   /** Height above the sand, and wings open 0..1. */
   alt: number;
   wing: number;
+  /** 0 upright, 1 flattened to get under something. */
+  duck: number;
   /** 0 standing, 1 sat down on folded legs. */
   sit: number;
   /** Beach height at a world z. */
@@ -52,6 +54,8 @@ interface Foot {
   settle: number;
 }
 
+const between = (a: number, b: number): number => a + (b - a) * Math.random();
+
 const smooth = (t: number): number => t * t * (3 - 2 * t);
 const clamp01 = (v: number): number => Math.min(1, Math.max(0, v));
 
@@ -65,6 +69,15 @@ export class Bird {
   private yaw = 0;
   private blown = 0;
   private flap = 0;
+  /** A songbird's wingbeat: no two alike, in short bursts, with the wings shut
+   *  for a moment between them, when it drops a little. Where in the beat it is,
+   *  how fast and wide this one is, beats left of the burst, and seconds left of
+   *  the pause after it. */
+  private beat = { at: 0, rate: 60, wide: 1, left: 4, shut: 0 };
+  /** How far open the beat leaves its wings, and how it is thrown about: up,
+   *  to the side, and where to next. */
+  private spread = 1;
+  private toss = { up: 0, side: 0, to: 0 };
   private print: (FootStamp & { left: number }) | null = null;
   /** Prints still to press: the sand takes one at a time. */
   private landed: (FootStamp & { left: number })[] = [];
@@ -112,7 +125,11 @@ export class Bird {
     // Idle: a glance about after a few seconds, then now and then a peck.
     let wantPitch = walking ? 0.05 + 0.07 * m.speed : 0;
     let wantYaw = 0;
-    if (flying) wantPitch = 0.05;
+    const thrown = this.flutter(m, dt);
+    if (flying) {
+      wantPitch = this.beat.shut > 0 ? 0.2 : -0.04 + 0.05 * Math.sin(this.beat.at);
+      wantYaw = 9 * this.toss.to;
+    }
     // Sat facing the visitor, it mostly looks at them.
     if (m.sit > 0.5) wantYaw = Math.sin(this.idle * 0.45) < -0.8 ? 0.55 * Math.sign(Math.sin(this.idle * 0.225)) : 0;
     else if (this.idle > 2.5) wantYaw = 0.75 * Math.sign(Math.sin(this.idle * 1.1)) * (Math.sin(this.idle * 0.47) > -0.2 ? 1 : 0);
@@ -124,16 +141,18 @@ export class Bird {
       wantPitch = 1.1 - 0.3 * (0.5 + 0.5 * Math.cos(peck * 15));
       if (peck > 1.1) this.nextPeck = this.idle + 5 + Math.random() * 5;
     }
-    this.pitch += (wantPitch - this.pitch) * (1 - Math.exp(-11 * dt));
+    wantPitch += (0.52 - wantPitch) * m.duck;
+    wantYaw *= 1 - m.duck;
+    this.pitch += (wantPitch - this.pitch) * (1 - Math.exp(-(m.duck > 0.1 || flying ? 24 : 11) * dt));
     this.yaw += (wantYaw - this.yaw) * (1 - Math.exp(-13 * dt));
 
     // The scarf's loose end hangs at the shoulder and streams out behind.
     this.blown += (clamp01(flying ? 1 : m.speed / 1.5) - this.blown) * (1 - Math.exp(-6 * dt));
     const b = this.blown;
     const flutter = Math.sin(this.time * (5 + 9 * b)) * (0.004 + 0.013 * b);
-    this.flap = m.wing > 0.02 ? Math.sin(this.time * 34) * 0.75 + 0.15 : 0;
 
-    const y = m.ground(m.z) + m.alt - SIT * m.sit;
+    const y = m.ground(m.z) + m.alt - SIT * Math.max(m.sit, 0.87 * m.duck) + this.toss.up * thrown;
+    const aside = this.toss.side * thrown;
     const bob = walking ? Math.abs(Math.sin(this.phase * Math.PI * 2)) * 0.007 : 0;
     const local = (f: Foot): [number, number, number] => {
       if (flying) return [f.side * 0.016, 0.095 - 0.03 * (1 - m.wing), -0.085];
@@ -143,9 +162,9 @@ export class Bird {
     };
     const feet = this.feet.map(local);
     this.pose = {
-      pos: [m.x, y + bob, m.z],
+      pos: [m.x - m.hz * aside, y + bob, m.z + m.hx * aside],
       dir: [m.hx, m.hz],
-      pose: [this.pitch, this.yaw, m.wing, this.flap],
+      pose: [this.pitch, this.yaw, m.wing * this.spread, this.flap],
       feet: feet.flat(),
       knees: feet.map((p, i) => knee(p, this.feet[i]!.side)).flat(),
       scarf: [
@@ -155,6 +174,35 @@ export class Bird {
         b,
       ],
     };
+  }
+
+  /** Beats the wings. Returns how freely it is thrown about by it: not at all
+   *  near the ground, so it still lands where it should. */
+  private flutter(m: BirdMotion, dt: number): number {
+    const { beat, toss } = this;
+    if (m.wing <= 0.02) {
+      this.beat = { at: 0, rate: 62, wide: 1.1, left: 3 + Math.floor(Math.random() * 3), shut: 0 };
+      this.spread = 1;
+      this.flap = toss.up = toss.side = toss.to = 0;
+      return 0;
+    }
+    if (beat.shut > 0) {
+      beat.shut -= dt;
+      if (beat.shut <= 0) [beat.at, beat.rate, beat.wide] = [0, 70, 1.2];
+    } else if ((beat.at += beat.rate * dt) > 2 * Math.PI) {
+      beat.at -= 2 * Math.PI;
+      [beat.rate, beat.wide] = [between(42, 78), between(0.55, 1.15)];
+      toss.to = between(-0.02, 0.02);
+      if (--beat.left <= 0) [beat.left, beat.shut] = [2 + Math.floor(Math.random() * 4), between(0.06, 0.13)];
+    }
+    const shut = beat.shut > 0;
+    // Down harder than up.
+    const want = shut ? -0.25 : Math.sin(beat.at + 0.4 * Math.sin(beat.at)) * 0.85 * beat.wide + 0.15;
+    this.flap += (want - this.flap) * (1 - Math.exp(-70 * dt));
+    this.spread += ((shut ? 0.4 : 1) - this.spread) * (1 - Math.exp(-40 * dt));
+    toss.up += ((shut ? -0.03 : 0.012 - 0.01 * Math.sin(beat.at)) - toss.up) * (1 - Math.exp(-16 * dt));
+    toss.side += (toss.to - toss.side) * (1 - Math.exp(-14 * dt));
+    return clamp01((m.alt - 0.03) / 0.12);
   }
 
   private stepFoot(f: Foot, m: BirdMotion, walking: boolean, stride: number, dt: number): void {

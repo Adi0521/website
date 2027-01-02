@@ -176,13 +176,32 @@ export const readingSpot = (s: WalkSign): { x: number; z: number } => ({ x: s.x,
 
 /** The little car: the one sprite that drives about, so it is never in the way. */
 export const CAR_PATH = "/work/car";
+/** Whether a sprite stands still beside it, and whether its board hangs from
+ *  two posts or is an arrow on one. */
+const hasSprite = (s: WalkSign): boolean => (s.plot !== undefined || s.milestone !== undefined) && s.path !== CAR_PATH;
+const hangs = (s: WalkSign): boolean => s.lines.length > 1;
+
 /** How far a sign, the sprite to its left and the bottle to its right reach
  *  either side of its middle. */
 export const wallOf = (s: WalkSign): [number, number] => {
-  const sprite = (s.plot !== undefined || s.milestone !== undefined) && s.path !== CAR_PATH;
-  const hangs = s.lines.length > 1;
-  return [sprite ? -0.5 : hangs ? -0.24 : -0.22, s.scroll ? 0.35 : 0.22];
+  return [hasSprite(s) ? -0.5 : hangs(s) ? -0.24 : -0.22, s.scroll ? 0.35 : 0.22];
 };
+
+/** Something to go round: a circle the bird's middle keeps out of, and how high
+ *  it must be to clear it. */
+export interface Obstacle { x: number; z: number; r: number; top: number }
+const obstaclesOf = (s: WalkSign): Obstacle[] => [
+  ...(hangs(s) ? [-0.232, 0.232] : [0]).map((x) => ({ x: s.x + x, z: s.z, r: 0.062, top: 0.43 })),
+  ...(hasSprite(s) ? [{ x: s.x - 0.42, z: s.z + 0.1, r: 0.165, top: 0.3 }] : []),
+  ...(s.scroll ? [{ x: s.x + 0.29, z: s.z + 0.17, r: 0.085, top: LOW_TOP }] : []),
+];
+/** The bottles: low enough to hop over just for fun. */
+export const LOW_TOP = 0.2;
+export const OBSTACLES: Obstacle[] = WALK_SIGNS.flatMap(obstaclesOf);
+
+/** The sign whose board is overhead, or nearly: there is only room to duck. */
+export const underBoard = (x: number, z: number): WalkSign | undefined =>
+  WALK_SIGNS.find((s) => Math.abs(x - s.x) < 0.25 && Math.abs(z - s.z) < 0.13);
 
 /** Centre of milestone `i`'s pair of prints. */
 export function printCentre(i: number, trailX: number): { x: number; z: number } {

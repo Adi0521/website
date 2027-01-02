@@ -22,7 +22,7 @@ import { DEFAULT_SCROLL } from "../scroll";
 import { beachHeight } from "../sand/params";
 import { Bird } from "./bird";
 import { BeachMap } from "./map";
-import { AT_PLOT, AT_START, BOUNDS, PLOTS, START, WALK_SIGNS, fromFence, readingSpot, wallOf } from "./layout";
+import { AT_PLOT, AT_START, BOUNDS, LOW_TOP, OBSTACLES, PLOTS, START, WALK_SIGNS, fromFence, readingSpot, underBoard, wallOf, type Obstacle } from "./layout";
 
 /** World units per second. Long trips run, so none takes much over 3s. */
 const WALK_SPEED = 1.15;
@@ -59,10 +59,10 @@ const CAMERA_EASE = 3.2;
 
 /** A sign this close is the one being stood at. */
 const NEAR = 0.75;
-/** The clearance the avatar keeps from a sign. */
-const CLEAR = 0.1;
-/** Its bottle, a little in front, and room to pass it (props/bottle.ts). */
-const BOTTLE = { x: 0.29, z: 0.17, clear: 0.11 };
+/** How far ahead it looks for things in its way, and the most it will turn off
+ *  its course to get round one, radians. Past that it jumps. */
+const LOOK = 0.36;
+const SWERVE = 1.45;
 
 /** Fences are for people: this near one it flutters up and over, this high. */
 const HOP_REACH = 0.27;
@@ -135,6 +135,14 @@ export class Walker {
   private jumping = -1;
   private hasJumped = false;
 
+  /** Over something in the way: along the ground from, to, and how far into it. */
+  private leap: { x: number; z: number; dx: number; dz: number; t: number; time: number; height: number } | null = null;
+  /** Which way it last swerved, so it does not dither between the two. */
+  private side = 1;
+  /** Seconds it has been trying to move and not getting anywhere. */
+  private blocked = 0;
+  private duck = 0;
+
   /** Where the guided walk is: an index into WALK_SIGNS, -1 at the start. */
   private stop = -1;
   private wheelSum = 0;
@@ -201,9 +209,12 @@ export class Walker {
 
   /** Straight up, or onward if it is walking. Sat down, it gets up first. */
   private jump(): void {
-    if (this.flight || this.jumping >= 0 || this.hooks.reading()) return;
+    if (this.flight || this.leap || this.jumping >= 0 || this.hooks.reading()) return;
     this.rising = true;
     this.hasJumped = true;
+    // On its way into something: over it, rather than through.
+    const v = Math.hypot(this.vx, this.vz);
+    if (v > 0.3 && this.inWay(this.vx / v, this.vz / v, 0.5) && this.leapOver(this.vx / v, this.vz / v)) return;
     this.jumping = 0;
   }
 
@@ -222,6 +233,72 @@ export class Walker {
     const u = (t - end) / JUMP.land;
     if (u >= 1) this.jumping = -1;
     return { ...still, crouch: 0.3 * Math.sin(Math.PI * Math.min(1, u)) };
+  }
+
+  /** What the way from here along `dx, dz` runs into first, within `len`. */
+  private inWay(dx: number, dz: number, len: number): Obstacle | null {
+    let first: Obstacle | null = null, at = Infinity;
+    for (const o of OBSTACLES) {
+      const ox = o.x - this.x, oz = o.z - this.z;
+      if (Math.abs(ox) > 1 || Math.abs(oz) > 1) continue;
+      const along = ox * dx + oz * dz;
+      if (along <= 0) continue; // behind, or already leaving it
+      const s = Math.min(along, len);
+      if (Math.hypot(ox - dx * s, oz - dz * s) < o.r && along < at) [first, at] = [o, along];
+    }
+    return first;
+  }
+
+  /** The way to go to get along `dx, dz`: that, or as little off it as gets
+   *  round what is there. Null if nothing does. */
+  private steer(dx: number, dz: number, len: number): [number, number] | null {
+    for (let a = 0; a <= SWERVE; a += 0.12)
+      for (const side of a ? [this.side, -this.side] : [1]) {
+        const c = Math.cos(a), n = Math.sin(a) * side, x = dx * c - dz * n, z = dx * n + dz * c;
+        if (this.inWay(x, z, len)) continue;
+        if (a) this.side = side;
+        return [x, z];
+      }
+    return null;
+  }
+
+  /** Jumps to the first clear sand along `dx, dz`. False if there is none. */
+  private leapOver(dx: number, dz: number): boolean {
+    for (let s = 0.16, top = 0.12; s < 1.3; s += 0.03) {
+      const x = this.x + dx * s, z = this.z + dz * s;
+      if (x < BOUNDS.x0 || x > BOUNDS.x1 || z < BOUNDS.z0 || z > BOUNDS.z1) return false;
+      let clear = !underBoard(x, z);
+      if (!clear) top = 0.43;
+      for (const o of OBSTACLES) {
+        const d = Math.hypot(o.x - x, o.z - z);
+        if (d < o.r) top = Math.max(top, o.top);
+        if (d < o.r + 0.02) clear = false;
+      }
+      if (!clear || top < LOW_TOP) continue;
+      this.leap = { x: this.x, z: this.z, dx: dx * s, dz: dz * s, t: 0, time: 0.26 + 0.28 * s + 0.3 * top, height: top + 0.05 };
+      this.blocked = 0;
+      return true;
+    }
+    return false;
+  }
+
+  /** Carries a leap on: how high it is. */
+  private stepLeap(dt: number): number {
+    const l = this.leap!;
+    const u = Math.min(1, (l.t += dt) / l.time);
+    [this.x, this.z] = [l.x + l.dx * u, l.z + l.dz * u];
+    if (u < 1) return l.height * (1 - (2 * u - 1) ** 4);
+    this.leap = null;
+    this.bird.land(this);
+    return 0;
+  }
+
+  private turn(x: number, z: number, k: number): void {
+    this.hx += (x - this.hx) * k;
+    this.hz += (z - this.hz) * k;
+    const l = Math.hypot(this.hx, this.hz) || 1;
+    this.hx /= l;
+    this.hz /= l;
   }
 
   /** Multiplies how far back the camera stands. */
@@ -285,6 +362,7 @@ export class Walker {
     this.keys.clear();
     this.goal = null;
     this.jumping = -1;
+    this.leap = null;
     this.vx = this.vz = 0;
     this.hint = null;
     this.post = null;
@@ -296,10 +374,21 @@ export class Walker {
   /** Walks to a point; `arrive` runs once there, unless something interrupts. */
   goTo(x: number, z: number, arrive: (() => void) | null = null): void {
     // Never to a stop on the fence itself.
-    const f = fromFence(x, z);
-    const off = Math.max(0, HOP_REACH + 0.04 - f.d);
-    const gx = clamp(x + f.nx * off, BOUNDS.x0, BOUNDS.x1);
-    const gz = clamp(z + f.nz * off, BOUNDS.z0, BOUNDS.z1);
+    let gx = x, gz = z;
+    for (let i = 0; i < 3; i++) { // off one side of a corner can be onto the other
+      const f = fromFence(gx, gz), off = Math.max(0, HOP_REACH + 0.04 - f.d);
+      gx += f.nx * off;
+      gz += f.nz * off;
+    }
+    // Nor inside anything, nor crouched under a board.
+    const under = underBoard(gx, gz);
+    if (under) gz = under.z + 0.22;
+    for (const o of OBSTACLES) {
+      const d = Math.hypot(gx - o.x, gz - o.z) || 1e-3, r = o.r + 0.03;
+      if (d < r) [gx, gz] = [o.x + ((gx - o.x) / d) * r, o.z + ((gz - o.z) / d) * r];
+    }
+    gx = clamp(gx, BOUNDS.x0, BOUNDS.x1);
+    gz = clamp(gz, BOUNDS.z0, BOUNDS.z1);
     const trip = Math.hypot(gx - this.x, gz - this.z);
     this.goal = { x: gx, z: gz, speed: clamp(trip / TRIP_SECONDS, WALK_SPEED, RUN_SPEED), arrive };
     this.stuck = 0;
@@ -340,6 +429,8 @@ export class Walker {
     this.goal = null;
     this.post = null;
     this.jumping = -1;
+    this.leap = null;
+    this.duck = 0;
     this.vx = this.vz = 0;
     this.flight = { up: true, t: 0, to: i, dir: Math.sign(dx) || 1, arrive };
   }
@@ -399,6 +490,7 @@ export class Walker {
       moved,
       alt,
       wing,
+      duck: this.duck,
       sit: Math.max(smooth(this.sit), crouch),
       ground: (z) => beachHeight(z, water),
     }, dt);
@@ -534,34 +626,49 @@ export class Walker {
 
     // Up on its feet before it goes anywhere.
     if (this.sit > 0.25) wx = wz = 0;
-
-    const k = 1 - Math.exp(-ACCEL * 1.6 * dt);
-    this.vx += (wx * speed - this.vx) * k;
-    this.vz += (wz * speed - this.vz) * k;
+    const going = wx !== 0 || wz !== 0;
     const px = this.x;
     const pz = this.z;
-    this.x = clamp(this.x + this.vx * dt, BOUNDS.x0, BOUNDS.x1);
-    this.z = clamp(this.z + this.vz * dt, BOUNDS.z0, BOUNDS.z1);
-    this.avoidSigns(dt, speed, wx !== 0 || wz !== 0);
+    let alt = 0;
+    // Round what is in the way, or over it.
+    if (going && !this.leap && this.jumping < 0) {
+      const left = this.goal && !this.keys.size ? Math.hypot(this.goal.x - this.x, this.goal.z - this.z) : LOOK;
+      const len = Math.min(LOOK, left), hit = this.inWay(wx, wz, len);
+      // A bottle dead ahead is there to be jumped.
+      const fun = hit?.top === LOW_TOP && left >= LOOK && Math.abs((hit.x - this.x) * wz - (hit.z - this.z) * wx) < 0.065;
+      const way = hit ? this.steer(wx, wz, len) : ([wx, wz] as const);
+      if ((fun || !way || this.blocked > 0.16) && this.leapOver(wx, wz)) { /* away */ }
+      else if (way) [wx, wz] = way;
+    }
+    if (this.leap) {
+      alt = this.stepLeap(dt);
+      this.vx = (this.x - px) / Math.max(dt, 1e-3);
+      this.vz = (this.z - pz) / Math.max(dt, 1e-3);
+    } else {
+      const k = 1 - Math.exp(-ACCEL * 1.6 * dt);
+      this.vx += (wx * speed - this.vx) * k;
+      this.vz += (wz * speed - this.vz) * k;
+      this.x = clamp(this.x + this.vx * dt, BOUNDS.x0, BOUNDS.x1);
+      this.z = clamp(this.z + this.vz * dt, BOUNDS.z0, BOUNDS.z1);
+      if (this.jumping < 0) this.keepClear(2.5 * dt);
+    }
 
     const moved = Math.hypot(this.x - px, this.z - pz);
-    if (this.goal && dt > 0 && !held && this.sit <= 0.25) this.stuck = moved / dt < 0.12 ? this.stuck + dt : 0;
-    if (moved > 1e-4) {
-      // Turns quickly, never snaps.
-      const t = 1 - Math.exp(-12 * dt);
-      this.hx += ((this.x - px) / moved - this.hx) * t;
-      this.hz += ((this.z - pz) / moved - this.hz) * t;
-      const l = Math.hypot(this.hx, this.hz) || 1;
-      this.hx /= l;
-      this.hz /= l;
-    }
+    const slow = going && dt > 0 && !this.leap && moved / dt < Math.min(0.12, speed * 0.4);
+    this.blocked = slow ? this.blocked + dt : 0;
+    if (this.goal && !held) this.stuck = slow ? this.stuck + dt : 0;
+    // Turns quickly, never snaps.
+    if (moved > 1e-4) this.turn((this.x - px) / moved, (this.z - pz) / moved, 1 - Math.exp(-12 * dt));
     const over = this.overFence();
     if (this.hopping && !over) this.bird.stand(this);
     this.hopping = over > 0;
     const j = this.stepJump(dt);
-    this.pose(dt, Math.max(HOP_HEIGHT * over, j.alt), Math.max(Math.min(1, over * 4), j.wing), 0, moved, j.crouch);
-    // Let go of the keys halfway over: carry on to whichever side is nearer.
-    if (over && !this.goal && !this.keys.size && !held) this.goTo(this.x, this.z);
+    // Down before it is under the board, not once it is.
+    const low = !this.leap && this.jumping < 0 && underBoard(this.x + this.vx * 0.09, this.z + this.vz * 0.09);
+    this.duck += ((low || (this.duck > 0.02 && underBoard(this.x, this.z)) ? 1 : 0) - this.duck) * (1 - Math.exp(-24 * dt));
+    this.pose(dt, Math.max(HOP_HEIGHT * over, j.alt, alt), Math.max(Math.min(1, over * 4), j.wing, this.leap ? 1 : 0), 0, moved, j.crouch);
+    // Let go of the keys halfway over, or under a board: carry on out of it.
+    if ((over || underBoard(this.x, this.z)) && !this.goal && !this.keys.size && !held && !this.leap) this.goTo(this.x, this.z);
 
     this.near = -1;
     let best = NEAR;
@@ -607,33 +714,14 @@ export class Walker {
     cam.distance = (low + (high - low) * this.lift) * this.zoom;
   }
 
-  /**
-   * Signs are walls as wide as what stands there. Pushed out of one, the avatar
-   * also slides toward its nearer end, so a path straight through a sign goes
-   * round it instead of stopping against it.
-   */
-  private avoidSigns(dt: number, speed: number, walking: boolean): void {
-    for (const s of WALK_SIGNS) {
-      if (s.scroll) {
-        const bx = this.x - (s.x + BOTTLE.x), bz = this.z - (s.z + BOTTLE.z), d = Math.hypot(bx, bz);
-        if (d > 1e-4 && d < BOTTLE.clear) {
-          this.x += (bx / d) * (BOTTLE.clear - d);
-          this.z += (bz / d) * (BOTTLE.clear - d);
-        }
-      }
-      const [l, r] = wallOf(s);
-      const nx = clamp(this.x, s.x + l, s.x + r);
-      const dx = this.x - nx;
-      const dz = this.z - s.z;
-      const d = Math.hypot(dx, dz);
-      if (d >= CLEAR) continue;
-      if (d < 1e-4) {
-        this.z = s.z + CLEAR;
-        continue;
-      }
-      this.x = nx + (dx / d) * CLEAR;
-      this.z = s.z + (dz / d) * CLEAR;
-      if (walking) this.x += (this.x >= s.x + (l + r) / 2 ? 1 : -1) * speed * dt;
+  /** Out of anything it has ended up in, `most` at a time so it never jerks. */
+  private keepClear(most: number): void {
+    for (const o of OBSTACLES) {
+      const dx = this.x - o.x, dz = this.z - o.z, d = Math.hypot(dx, dz);
+      if (d >= o.r || d < 1e-5) continue;
+      const out = Math.min(o.r - d, most) / d;
+      this.x += dx * out;
+      this.z += dz * out;
     }
   }
 

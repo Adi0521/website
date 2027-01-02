@@ -93,6 +93,34 @@ vec3 birdTip(vec3 q){
   return b;
 }
 
+/** One of a fan of flat feathers hinged at the origin, in the plane of p.xz:
+ *  the nearest, by angle from +x toward -z. Returns the point in its own
+ *  frame, x along it; `i` says which. */
+vec3 bFan(vec3 p, float first, float gap, float n, out float i){
+  float a = atan(-p.z, p.x);
+  i = clamp(round((a - first)/gap), 0.0, n - 1.0);
+  a = first + i*gap;
+  float c = cos(a), s = sin(a);
+  return vec3(p.x*c - p.z*s, p.y, p.x*s + p.z*c);
+}
+/** A feather `l` long from there: narrow at the root, blunt at the tip. */
+float bFeather(vec3 p, float l, float w){
+  return bEll(p - vec3(l*0.56,0.0,0.0), vec3(l*0.5, 0.0042, w));
+}
+/** The open wing's own space: x out along it, z forward. */
+vec3 bWing(vec3 b){
+  vec3 w = vec3(abs(b.x), b.yz) - vec3(0.034,0.186,0.0);
+  float cf = cos(uBPose.w), sf = sin(uBPose.w);
+  w.xy = vec2(w.x*cf + w.y*sf, -w.x*sf + w.y*cf);
+  return w;
+}
+const float TAIL_FIRST = 1.5708;
+float bTailGap(){ return mix(0.13, 0.24, uBPose.z); }
+const vec3 TAIL = vec3(0.0,0.171,-0.052);
+/** The long feathers at the tip of a wing, and the row along its back edge. */
+const float TIP_FIRST = 0.02, TIP_GAP = 0.27, ROW = 0.0215;
+float bTipLong(float i){ return 0.138 - 0.0095*i; }
+
 float birdMap(vec3 q){
   vec3 b = birdTip(q);
   float cy = cos(uBPose.y), sy = sin(uBPose.y);
@@ -103,17 +131,30 @@ float birdMap(vec3 q){
   float d = bEll(b - vec3(0.0,0.160,0.0), vec3(0.048,0.048,0.090));
   d = bMin(d, bCap(b, vec3(0.0,0.184,0.038), vec3(0.0,0.220,0.066), 0.031, 0.030), 0.02);
   d = min(d, length(h) - 0.035);
-  d = bMin(d, bEll(b - vec3(0.0,0.171,-0.100), vec3(0.022,0.009,0.064)), 0.02);
+  float n5;
+  vec3 tl = bFan(b - TAIL, TAIL_FIRST - 2.0*bTailGap(), bTailGap(), 5.0, n5);
+  d = bMin(d, bFeather(tl - vec3(0.0,0.0015*(2.0 - abs(n5 - 2.0)),0.0), 0.112 - 0.006*abs(n5 - 2.0), 0.0105), 0.012);
 
   vec3 a = vec3(abs(b.x), b.yz);
   float wing = uBPose.z;
   if(wing < 0.02){
-    bAdd(d, bEll(a - vec3(0.041,0.167,-0.016), vec3(0.013,0.031,0.068)), BIRD_WING);
+    vec3 w = a - vec3(0.041,0.167,-0.016);
+    float e = bEll(w, vec3(0.013,0.031,0.062));
+    // Its longest feathers lie one over another, past the end of it.
+    for(int i=0;i<3;i++){
+      float f = float(i);
+      e = min(e, bCap(w, vec3(0.004 - 0.001*f, 0.008 - 0.011*f, -0.020), vec3(-0.008, 0.008 - 0.0075*f, -0.082 + 0.012*f), 0.0078, 0.0036));
+    }
+    bAdd(d, e, BIRD_WING);
   } else {
-    vec3 w = a - vec3(0.034,0.186,0.0);
-    float cf = cos(uBPose.w), sf = sin(uBPose.w);
-    w.xy = vec2(w.x*cf + w.y*sf, -w.x*sf + w.y*cf);
-    bAdd(d, bEll(w - vec3(0.110*wing,0.0,-0.008), vec3(0.026 + 0.110*wing,0.010,0.044)), BIRD_WING);
+    vec3 w = bWing(b);
+    float arm = 0.105*wing, size = 0.35 + 0.65*wing, i;
+    float e = bEll(w - vec3(arm*0.52,0.0,0.006), vec3(0.022 + arm*0.62,0.0105,0.027));
+    vec3 f = bFan(w - vec3(arm,0.0,0.008), TIP_FIRST, TIP_GAP, 6.0, i);
+    e = min(e, bFeather(f - vec3(0.0,0.002 - 0.0011*i,0.0), bTipLong(i)*size, 0.0125));
+    float k = clamp(round(w.x/ROW), 0.0, max(floor(arm/ROW), 0.0));
+    e = min(e, bEll(w - vec3(k*ROW,-0.001,-0.030), vec3(0.0125,0.0045,0.041)));
+    bAdd(d, e, BIRD_WING);
   }
 
   bAdd(d, bCap(h, vec3(0.0,-0.004,0.028), vec3(0.0,-0.014,0.110), 0.0100, 0.0026), BIRD_LEG);
@@ -213,11 +254,51 @@ float birdFoot(vec3 p){
   return f*near;
 }
 
+/** Rows of small overlapping feathers: 0 on one, up to 1 in the shade at its
+ *  tip, where it lies over the next. u runs toward the tail. */
+float bScales(vec2 p){
+  float row = floor(p.x), best = 0.0;
+  for(int i=0;i<2;i++){
+    float r0 = row - float(i), y = fract(p.y + 0.5*mod(r0, 2.0)) - 0.5;
+    float rim = (p.x - r0) - (0.95 + 0.5*sqrt(max(0.25 - y*y, 0.0))*2.0);
+    if(rim < 0.0) best = smoothstep(-0.30, 0.0, rim);
+  }
+  return best;
+}
+/** Across a feather `w` wide: a pale quill, and dark where it meets the next. */
+float bVane(float z, float w){
+  return 1.0 - 0.42*smoothstep(0.55, 1.0, abs(z)/w) + 0.16*(1.0 - smoothstep(0.0, 0.0016, abs(z)));
+}
+
 /** Straight after birdMap(q), which leaves the scarf's stripe behind. */
 vec3 birdAlbedo(vec3 q, float mat){
   q = birdTip(q);
-  if(mat < 1.5) return mix(vec3(1.00,0.78,0.36), vec3(0.96,0.60,0.045), smoothstep(0.118, 0.160, q.y - 0.25*max(q.z,0.0)));
-  if(mat < 2.5) return vec3(0.80,0.42,0.025)*(0.92 + 0.08*sin(q.z*210.0));
+  if(mat < 1.5){
+    vec3 c = mix(vec3(1.00,0.78,0.36), vec3(0.96,0.60,0.045), smoothstep(0.118, 0.160, q.y - 0.25*max(q.z,0.0)));
+    float i, tail = smoothstep(-0.085, -0.100, q.z);
+    vec3 t = bFan(q - TAIL, TAIL_FIRST - 2.0*bTailGap(), bTailGap(), 5.0, i);
+    c *= mix(1.0, bVane(t.z, 0.0105)*(1.0 - 0.22*smoothstep(0.075, 0.110, t.x)), tail);
+    // Down on its back and breast, barely there; its face is smooth.
+    float a = atan(q.x, q.y - 0.160);
+    return c*(1.0 - 0.13*bScales(vec2(-q.z*62.0, a*4.2))*(1.0 - tail)*(1.0 - smoothstep(0.030, 0.060, q.z)));
+  }
+  if(mat < 2.5){
+    vec3 top = vec3(0.86,0.47,0.028), low = vec3(0.60,0.27,0.016);
+    if(uBPose.z < 0.02){
+      // Small feathers over the shoulder, then the long ones in stripes.
+      vec3 w = vec3(abs(q.x), q.yz) - vec3(0.041,0.167,-0.016);
+      float far = smoothstep(0.006, -0.012, w.z + 0.35*w.y);
+      float scales = 1.0 - 0.34*bScales(vec2(-w.z*58.0 + 8.0, w.y*64.0));
+      float s = fract((w.y + 0.10*w.z)*88.0 + 0.5) - 0.5;
+      return mix(top*scales, mix(top, low, 0.45*smoothstep(-0.02, -0.08, w.z))*(1.0 - 0.38*smoothstep(0.28, 0.5, abs(s))), far);
+    }
+    vec3 w = bWing(q);
+    float arm = 0.105*uBPose.z, size = 0.35 + 0.65*uBPose.z, i;
+    vec3 f = bFan(w - vec3(arm,0.0,0.008), TIP_FIRST, TIP_GAP, 6.0, i);
+    if(w.z > -0.014 && w.x < arm + 0.022) return top*(1.0 - 0.30*bScales(vec2(-w.z*60.0 + 8.0, w.x*58.0)));
+    if(w.x > arm) return mix(top, low, smoothstep(0.35, 1.0, f.x/(bTipLong(i)*size)))*bVane(f.z, 0.0125);
+    return mix(top, low, 0.6*smoothstep(-0.030, -0.070, w.z))*bVane(w.x - ROW*round(w.x/ROW), 0.0115);
+  }
   if(mat < 3.5) return vec3(0.81,0.24,0.023);
   if(mat < 4.5) return vec3(0.012);
   if(mat < 5.5) return mix(vec3(0.013,0.092,0.55), vec3(0.045,0.20,0.78), gBTone);
