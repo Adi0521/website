@@ -66,6 +66,8 @@ export class Bird {
   private blown = 0;
   private flap = 0;
   private print: (FootStamp & { left: number }) | null = null;
+  /** Prints still to press: the sand takes one at a time. */
+  private landed: (FootStamp & { left: number })[] = [];
   private readonly feet: Foot[] = ([-1, 1] as const).map((side) => ({
     side, x: 0, z: 0, lift: 0, fromX: 0, fromZ: 0, swinging: false, from: 0, settle: -1,
   }));
@@ -84,12 +86,19 @@ export class Bird {
     this.idle = 0;
   }
 
+  /** Down from a jump: both feet at once, pressed in deeper than a step. */
+  land(m: { x: number; z: number; hx: number; hz: number }): void {
+    this.stand(m);
+    this.landed = this.feet.map((f) => ({ x: f.x, z: f.z, hx: m.hx, hz: m.hz, radius: 0.0125, depth: 0.32, left: 0.08 }));
+    this.print = this.landed.shift()!;
+  }
+
   update(m: BirdMotion, dt: number): void {
     this.time += dt;
     const flying = m.alt > 0.004;
     const walking = m.speed > 0.07 && !flying;
     this.idle = walking || flying ? 0 : this.idle + dt;
-    if (this.print && (this.print.left -= dt) <= 0) this.print = null;
+    if (this.print && (this.print.left -= dt) <= 0) this.print = this.landed.shift() ?? null;
 
     // Longer steps at speed, or the legs would have to blur.
     const stride = Math.min(0.155, 0.08 + 0.03 * m.speed);

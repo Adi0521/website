@@ -5,8 +5,9 @@
  * The castle is clay-style meshes shaded as sand. The name is engraved in its
  * wall by the shader (textCarve in common/text.glsl), from a mask painted off the
  * page's own <h1>, so the heading stays the one source of the words and their
- * face. A letter is pinned to the right-hand tower, with an arrow bobbing over
- * it: it opens as the bottles do, being one more sign as far as sign.ts knows.
+ * face. A letter is pinned to the right-hand tower: it opens as the bottles do,
+ * being one more sign as far as sign.ts knows. Under the name the wall also says
+ * to click it, with an arrow that loops once on its way there.
  */
 
 import type { PropDraw } from "../gl/props";
@@ -28,14 +29,21 @@ const TOWER = 0.185;
 /** How much taller than the wall its towers and its keep are, and the cones on
  *  them and the flagpoles: squat on a wide screen, where there is only a strip
  *  of sky to stand in, and as tall as they like on a phone. */
-const SQUAT = { rise: 0.045, keep: 0.1, cone: 0.42, pole: 0.105 };
+const SQUAT = { rise: 0.025, keep: 0.06, cone: 0.36, pole: 0.09 };
 const TALL = { rise: 0.16, keep: 0.4, cone: 1.1, pole: 0.14 };
 type Build = typeof TALL;
 const SAND = 0xd2bd92, DAMP = 0xb9a27a, SLIT = 0x6f5c42;
-/** Letters, in the castle's own units: one line's ink width, and two lines'. */
-const INK = { one: 1.95, two: 1.2 };
-/** Where the name starts above the foot of the wall, and the gap between lines. */
-const BASELINE = 0.17, MARGIN = 0.085;
+/** Letters, in the castle's own units: how wide the wall is and the ink of the
+ *  name on it, on one line and on two. */
+const ONE = { wall: 2.12, ink: 1.6 }, TWO = { wall: 1.37, ink: 1.08 };
+/** Clear wall above the name, and between it and the note below. */
+const MARGIN = 0.05, GAP = 0.06;
+/** What the note says, broken for a narrow wall; its letters' size, how far up
+ *  the wall it starts (the swash hides what is lower), and its ends. */
+const NOTE = { one: ["Click here to learn about me!"], two: ["Click here to", "learn about me!"], em: 0.116, foot: 0.15, inset: 0.05, lead: 0.92 };
+const NOTE_FONT = '"CaveatBrush"';
+/** Mask pixels per unit of wall. */
+const PX = 720;
 
 /** The envelope, on the tower: half width, half height, middle. */
 const LETTER = { hw: 0.1, hh: 0.068, y: 0.31, z: TOWER + 0.022 };
@@ -98,8 +106,21 @@ const flap = (): Shape => join(
   ball(1, 0xe2483c, { gloss: true, p: [0, -0.07, 0.0135], s: [0.011, 0.011, 0.004] }),
 );
 const pin = (): Shape => join(ball(0.0155, 0x2a6ff0, { gloss: true, p: [0, LETTER.hh - 0.01, 0.03] }), rod([0, LETTER.hh - 0.01, 0], [0, LETTER.hh - 0.01, 0.028], 0.004, 0xb9c4cc));
-/** Points down; its tip is at the origin. */
-const arrow = (): Shape => slab([[0, 0], [0.085, 0.085], [0.036, 0.085], [0.036, 0.19], [-0.036, 0.19], [-0.036, 0.085], [-0.085, 0.085]], 0.045, 0xf0503a, { bevel: 0.014 });
+
+type P = [number, number];
+/** A path from `a` to `b`, y down, that turns through one full loop on the way. */
+function looped(a: P, b: P): P[] {
+  const n = 120, pts: P[] = [[0, 0]];
+  for (let i = 0; i < n; i++) {
+    const s = (i + 0.5) / n, u = Math.min(1, Math.max(0, (s - 0.26) / 0.38));
+    const turn = 0.5 - 0.9 * s - 2 * Math.PI * u * u * (3 - 2 * u), [x, y] = pts[i]!;
+    pts.push([x + Math.cos(turn) / n, y + Math.sin(turn) / n]);
+  }
+  // Turned and stretched to run from one end to the other.
+  const [ex, ey] = pts[n]!, l2 = ex * ex + ey * ey, dx = b[0] - a[0], dy = b[1] - a[1];
+  const c = (dx * ex + dy * ey) / l2, d = (dy * ex - dx * ey) / l2;
+  return pts.map(([x, y]) => [a[0] + c * x - d * y, a[1] + d * x + c * y]);
+}
 
 export class NameCastle {
   private tex: WebGLTexture | null = null;
@@ -108,8 +129,9 @@ export class NameCastle {
   private scale = 1;
   private wall = { w: 0, h: 0, build: TALL };
   private shapes: { castle: Shape; key: string } | null = null;
-  private quad = { x: 0, y: 0, z: 0, halfW: 1, halfH: 1, px: 1 };
-  private readonly parts = { envelope: envelope(), flap: flap(), pin: pin(), arrow: arrow(), flags: [pennant(0xe23b2e), pennant(0x2a6ff0), pennant(0xf7b50c)] };
+  /** Where the note is on the wall, in the castle's units: a box round it all. */
+  private noteBox = { x0: 0, x1: 0, y0: 0, y1: 0 };
+  private readonly parts = { envelope: envelope(), flap: flap(), pin: pin(), flags: [pennant(0xe23b2e), pennant(0x2a6ff0), pennant(0xf7b50c)] };
   private time = 0;
 
   constructor(private readonly gl: WebGL2RenderingContext) {}
@@ -126,29 +148,52 @@ export class NameCastle {
     const label = (el.textContent ?? "").replace(/\s+/g, " ").trim();
     if (el.offsetHeight < 4 || !label) return false;
     this.text = label;
-    const lines = room < 1.9 ? label.split(" ") : [label];
-    const ink = lines.length > 1 ? INK.two : INK.one;
+    const narrow = room < 1.9;
+    const lines = narrow ? label.split(" ") : [label], says = narrow ? NOTE.two : NOTE.one;
+    const { wall: w, ink } = narrow ? TWO : ONE;
 
-    const cs = getComputedStyle(el), px = 200;
+    const cs = getComputedStyle(el);
     const cv = document.createElement("canvas"), g = cv.getContext("2d");
     if (!g) return false;
-    const setup = () => {
-      g.font = `${cs.fontWeight} ${px}px ${cs.fontFamily}`;
-      g.textAlign = "center";
-      g.textBaseline = "alphabetic";
-      g.fillStyle = "#fff";
-    };
-    setup();
-    const size = lines.map((l) => g.measureText(l));
-    const wide = Math.max(...size.map((m) => m.width));
-    const asc = Math.max(...size.map((m) => m.actualBoundingBoxAscent)), lead = asc * 1.22;
-    const pad = Math.round(px * 0.2);
-    cv.width = Math.round(wide) + 2 * pad;
-    cv.height = Math.round(asc + lead * (lines.length - 1) + 0.12 * px) + 2 * pad;
+    const face = (px: number): string => `${cs.fontWeight} ${px}px ${cs.fontFamily}`;
+    g.font = face(200);
+    const size = lines.map((l) => g.measureText(l)), unit = ink / Math.max(...size.map((m) => m.width));
+    const asc = Math.max(...size.map((m) => m.actualBoundingBoxAscent)) * unit, lead = asc * 1.2;
+    // The note's top line, then the name's lowest baseline.
+    const top = NOTE.foot + NOTE.em * NOTE.lead * (says.length - 1);
+    const base = top + NOTE.em * 0.72 + GAP;
+    const h = base + asc + lead * (lines.length - 1) + MARGIN;
+
+    // The whole wall, in its own units from here on: y runs up from its foot.
+    cv.width = Math.round(w * PX);
+    cv.height = Math.round(h * PX);
+    const X = (x: number): number => (x + w / 2) * PX, Y = (y: number): number => (h - y) * PX;
     g.fillStyle = "#000";
     g.fillRect(0, 0, cv.width, cv.height);
-    setup();
-    lines.forEach((l, i) => g.fillText(l, cv.width / 2, pad + asc + lead * i));
+    g.fillStyle = g.strokeStyle = "#fff";
+    g.textBaseline = "alphabetic";
+    g.textAlign = "center";
+    g.font = face(200 * unit * PX);
+    lines.forEach((l, i) => g.fillText(l, X(0), Y(base + lead * (lines.length - 1 - i))));
+
+    g.textAlign = "left";
+    g.font = `${NOTE.em * PX}px ${NOTE_FONT}`;
+    const left = -w / 2 + NOTE.inset, right = left + Math.max(...says.map((l) => g.measureText(l).width)) / PX;
+    says.forEach((l, i) => g.fillText(l, X(left), Y(top - NOTE.em * NOTE.lead * i)));
+    // The tower hides the last of the wall: stop short of it, by the letter.
+    const tip: P = [X(w / 2 + OFF - TOWER - 0.035), Y(LETTER.y + 0.01)];
+    const arrow = looped([X(right + 0.035), Y(NOTE.foot + NOTE.em * 0.2)], tip);
+    g.lineWidth = NOTE.em * 0.13 * PX;
+    g.lineCap = g.lineJoin = "round";
+    g.beginPath();
+    arrow.forEach(([a, b]) => g.lineTo(a, b));
+    const [bx, by] = arrow[arrow.length - 10]!, way = Math.atan2(tip[1] - by, tip[0] - bx);
+    for (const side of [-0.62, 0.62]) {
+      g.moveTo(...tip);
+      g.lineTo(tip[0] - Math.cos(way + side) * 0.062 * PX, tip[1] - Math.sin(way + side) * 0.062 * PX);
+    }
+    g.stroke();
+    this.noteBox = { x0: left - 0.02, x1: w / 2, y0: NOTE.foot - 0.03, y1: top + NOTE.em * 0.78 };
 
     const gl = this.gl;
     this.tex ??= gl.createTexture();
@@ -163,13 +208,8 @@ export class NameCastle {
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.bindTexture(gl.TEXTURE_2D, null);
 
-    const unit = ink / wide;
-    const w = ink + 2 * MARGIN, h = BASELINE + (asc + lead * (lines.length - 1)) * unit + MARGIN;
     this.wall = { w, h, build: innerWidth / innerHeight < 0.6 ? TALL : SQUAT };
     this.scale = Math.min(1, room / (w + 2 * (OFF + TOWER)));
-    // Pixel row pad + asc + lead(n-1) is the lowest baseline.
-    const low = pad + asc + lead * (lines.length - 1);
-    this.quad = { x: 0, y: BASELINE + (low - cv.height / 2) * unit, z: WALL, halfW: (cv.width * unit) / 2, halfH: (cv.height * unit) / 2, px: cv.width };
 
     const c = Math.cos(AZIMUTH), s = Math.sin(AZIMUTH);
     // A small castle stands higher, or the swash would cover most of it.
@@ -198,14 +238,26 @@ export class NameCastle {
     s.scrollAt = [0, 0.06 * k];
   }
 
+  /** Whether a ray meets the wall on the note. */
+  overNote(ro: readonly number[], rd: readonly number[]): boolean {
+    if (!this.tex) return false;
+    const n = this.axis(2), o = this.at([0, 0, WALL]), d = ro.map((v, k) => v - o[k]!);
+    const dot = (a: readonly number[], b: readonly number[]): number => a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]!;
+    const t = -dot(d, n) / dot(rd, n);
+    if (!(t > 0)) return false;
+    const p = d.map((v, k) => v + rd[k]! * t);
+    const x = dot(p, this.axis(0)) / this.scale, y = dot(p, this.axis(1)) / this.scale, b = this.noteBox;
+    return x > b.x0 && x < b.x1 && y > b.y0 && y < b.y1;
+  }
+
   /** The wall's engraving, for the shader. */
   prop(): TextProp | null {
     if (!this.tex) return null;
-    const q = this.quad, k = this.scale;
+    const { w, h } = this.wall, k = this.scale;
     return {
-      texture: this.tex, carve: true, centre: this.at([q.x, q.y, q.z]),
+      texture: this.tex, carve: true, centre: this.at([0, h / 2, WALL]),
       right: this.axis(0), up: this.axis(1), normal: this.axis(2),
-      halfW: q.halfW * k, halfH: q.halfH * k, thickness: 0.02 * k, px: q.px,
+      halfW: (w / 2) * k, halfH: (h / 2) * k, thickness: 0.02 * k, px: Math.round(w * PX),
       collar: [(this.wall.w / 2 + OFF) * k, TOWER * k, WALL * k],
       solid: false, cut: 0.5, erode: 0, soft: 0, strength: 0, crumble: 0, relief: 0,
     };
@@ -230,12 +282,8 @@ export class NameCastle {
     ];
     if (!s) return out;
     const o = s.open, open = smooth(o / 0.26);
-    const hang = multiply(matrix([x, LETTER.y, LETTER.z]), matrix([0, 0, 0], [0, 0, 0.05 * Math.sin(t * 1.3)]));
+    const hang = multiply(matrix([x, LETTER.y, LETTER.z]), matrix([0, 0, 0], [0, 0, 0.05 * Math.sin(t * 1.3) + 0.09 * s.hot * Math.sin(t * 9)]));
     out.push(put(p.envelope, hang), put(p.pin, hang), put(p.flap, multiply(hang, matrix([0, LETTER.hh - 0.004, 0.004], [-2.7 * open, 0, 0]))));
-    // The arrow bobs over it, and gets out of the way once it is opened.
-    const show = 1 - smooth((o - 0.08) / 0.15);
-    if (show > 0.01) out.push(put(p.arrow, matrix(
-      [x, LETTER.y + LETTER.hh + 0.035 + (0.022 + 0.014 * s.hot) * (1 + Math.sin(t * (3.4 + 1.2 * s.hot))), LETTER.z + 0.05], [0, 0.35 * Math.sin(t * 1.7), 0], show)));
     if (o > 0.16 && o <= PAGE) {
       const rise = smooth((o - 0.16) / 0.26), fore = smooth((o - 0.36) / (PAGE - 0.36));
       const top = (s.scroll![3] - 0.0135) / this.scale;

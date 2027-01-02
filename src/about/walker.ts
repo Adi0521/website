@@ -7,6 +7,7 @@
  *   tap a sign         walk up and unroll its scroll (mount.ts)
  *   arrows / WASD      walk
  *   Enter              open the sign being stood at
+ *   space, tap the bird   jump
  *   wheel              guided walk, one sign per flick
  *   pinch, + and -     zoom         (also buttons, and ctrl + wheel)
  *   the map (M)        pick a place: it flies there, or walks if near (map.ts)
@@ -67,12 +68,18 @@ const BOTTLE = { x: 0.29, z: 0.17, clear: 0.11 };
 const HOP_REACH = 0.27;
 const HOP_HEIGHT = 0.21;
 
+/** A jump: how high, seconds off the ground, and seconds of crouch either side. */
+const JUMP = { height: 0.15, air: 0.48, crouch: 0.09, land: 0.16 };
+
 const KEYS: Record<string, [number, number]> = {
   ArrowUp: [0, -1], KeyW: [0, -1],
   ArrowDown: [0, 1], KeyS: [0, 1],
   ArrowLeft: [-1, 0], KeyA: [-1, 0],
   ArrowRight: [1, 0], KeyD: [1, 0],
 };
+
+/** No keyboard to speak of. */
+const TOUCH = matchMedia("(pointer: coarse)").matches;
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
 const smooth = (t: number): number => t * t * (3 - 2 * t);
@@ -123,6 +130,10 @@ export class Walker {
   private hopping = false;
   /** Where it was standing when a wave chased it off; it goes back after. */
   private post: { x: number; z: number } | null = null;
+
+  /** Seconds into a jump, crouch included; -1 on the ground. */
+  private jumping = -1;
+  private hasJumped = false;
 
   /** Where the guided walk is: an index into WALK_SIGNS, -1 at the start. */
   private stop = -1;
@@ -180,9 +191,37 @@ export class Walker {
       go: (i) => this.travel(i),
     });
     this.beach.onTap = (x, z) => {
-      if (!this.hooks.reading()) this.goTo(x, z);
+      if (this.hooks.reading()) return;
+      // The bird itself: a tap on its body lands on the sand behind it.
+      if (Math.abs(x - this.x) < 0.12 && z < this.z + 0.1 && z > this.z - 0.4) this.jump();
+      else this.goTo(x, z);
     };
     this.detach = () => offs.forEach((off) => off());
+  }
+
+  /** Straight up, or onward if it is walking. Sat down, it gets up first. */
+  private jump(): void {
+    if (this.flight || this.jumping >= 0 || this.hooks.reading()) return;
+    this.rising = true;
+    this.hasJumped = true;
+    this.jumping = 0;
+  }
+
+  /** Moves a jump on; how high it is, how far crouched, and wings. */
+  private stepJump(dt: number): { alt: number; crouch: number; wing: number } {
+    const still = { alt: 0, crouch: 0, wing: 0 };
+    if (this.jumping < 0 || this.sit > 0.05) return still;
+    const was = this.jumping, end = JUMP.crouch + JUMP.air;
+    const t = (this.jumping += dt);
+    if (t < JUMP.crouch) return { ...still, crouch: 0.3 * smooth(t / JUMP.crouch) };
+    if (t < end) {
+      const u = (t - JUMP.crouch) / JUMP.air;
+      return { alt: JUMP.height * 4 * u * (1 - u), crouch: 0, wing: 0.75 * Math.sin(Math.PI * Math.min(1, u * 1.15)) };
+    }
+    if (was < end) this.bird.land(this);
+    const u = (t - end) / JUMP.land;
+    if (u >= 1) this.jumping = -1;
+    return { ...still, crouch: 0.3 * Math.sin(Math.PI * Math.min(1, u)) };
   }
 
   /** Multiplies how far back the camera stands. */
@@ -245,6 +284,7 @@ export class Walker {
     this.beach.onTap = null;
     this.keys.clear();
     this.goal = null;
+    this.jumping = -1;
     this.vx = this.vz = 0;
     this.hint = null;
     this.post = null;
@@ -299,6 +339,7 @@ export class Walker {
     const dx = spotOf(i).x - this.x;
     this.goal = null;
     this.post = null;
+    this.jumping = -1;
     this.vx = this.vz = 0;
     this.flight = { up: true, t: 0, to: i, dir: Math.sign(dx) || 1, arrive };
   }
@@ -347,7 +388,7 @@ export class Walker {
   }
 
   /** Hands the body its place: `ahead` is how far off its spot along its way. */
-  private pose(dt: number, alt: number, wing = 0, ahead = 0, moved = 0): void {
+  private pose(dt: number, alt: number, wing = 0, ahead = 0, moved = 0, crouch = 0): void {
     const water = this.beach.config.water;
     this.bird.update({
       x: this.x + this.hx * ahead,
@@ -358,7 +399,7 @@ export class Walker {
       moved,
       alt,
       wing,
-      sit: smooth(this.sit),
+      sit: Math.max(smooth(this.sit), crouch),
       ground: (z) => beachHeight(z, water),
     }, dt);
   }
@@ -403,8 +444,12 @@ export class Walker {
       if (!this.hooks.reading()) this.zoomBy(e.code === "Equal" || e.code === "NumpadAdd" ? 1 / ZOOM.step : ZOOM.step);
       return;
     }
-    // Enter on a focused link or button is that control's own.
-    if (e.key === "Enter" && !(e.target as Element | null)?.closest?.("a, button")) {
+    // On a focused link or button, these are that control's own.
+    if ((e.target as Element | null)?.closest?.("a, button")) return;
+    if (e.code === "Space") {
+      e.preventDefault();
+      this.jump();
+    } else if (e.key === "Enter") {
       if (this.hooks.reading()) this.hooks.close();
       else if (this.near >= 0) this.hooks.open(this.near);
     }
@@ -513,7 +558,8 @@ export class Walker {
     const over = this.overFence();
     if (this.hopping && !over) this.bird.stand(this);
     this.hopping = over > 0;
-    this.pose(dt, HOP_HEIGHT * over, Math.min(1, over * 4), 0, moved);
+    const j = this.stepJump(dt);
+    this.pose(dt, Math.max(HOP_HEIGHT * over, j.alt), Math.max(Math.min(1, over * 4), j.wing), 0, moved, j.crouch);
     // Let go of the keys halfway over: carry on to whichever side is nearer.
     if (over && !this.goal && !this.keys.size && !held) this.goTo(this.x, this.z);
 
@@ -601,7 +647,7 @@ export class Walker {
       : s && this.hasWalked && !this.goal && !this.flight && s.scroll
         ? "Tap the bottle to read it"
         : this.hasWalked
-          ? ""
+          ? (this.hasJumped || this.goal || this.keys.size || this.flight ? "" : TOUCH ? "Tap the bird to jump" : "Press space to jump")
           : "Tap the sand to walk. Drag to draw.";
     if (this.hint.textContent !== text) this.hint.textContent = text;
   }

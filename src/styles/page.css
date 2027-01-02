@@ -221,23 +221,30 @@
 .map {
   --map-ink: #6b3f16;
   pointer-events: auto;
+  position: fixed; inset: auto 0 0; margin: 0;
+  width: 100%; max-width: none; max-height: none;
   padding: 0; border: 0; background: none; overflow: visible;
-  max-width: none; max-height: none;
   color: var(--map-ink);
 }
-.map::backdrop { background: color-mix(in srgb, var(--ink) 60%, transparent); }
-.map[open] { animation: plate-rise 260ms cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+/* Barely there: the beach stays in view above. */
+.map::backdrop { background: linear-gradient(to top, color-mix(in srgb, var(--ink) 55%, transparent), transparent 65%); }
+.map[open] { animation: map-up 320ms cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+@keyframes map-up { from { transform: translateY(100%); } }
+.map-scroll {
+  overflow: auto hidden; overscroll-behavior-x: contain; scrollbar-width: none;
+  padding: 0 max(0.75rem, env(safe-area-inset-left)) max(0.75rem, env(safe-area-inset-bottom));
+}
 /* The aspect ratio is map.ts's VIEW window. */
 .map-sheet {
-  position: relative;
+  position: relative; margin: 0 auto;
   container-type: inline-size;
   aspect-ratio: 2520 / 991;
-  width: min(1500px, 95vw, calc(88vh * 2520 / 991));
-  filter: drop-shadow(0 14px 30px color-mix(in srgb, var(--ink) 55%, transparent));
+  /* Never so small that its names collide; then it slides sideways instead. */
+  width: max(58rem, min(1200px, 96vw, calc(46vh * 2520 / 991)));
+  filter: drop-shadow(0 -4px 24px color-mix(in srgb, var(--ink) 45%, transparent));
 }
 /* The sheet, and the bird on it. */
 .map svg { position: absolute; inset: 0; width: 100%; height: 100%; }
-.map-tall { display: none; }
 .map-sand { fill: #f0e4c4; }
 .map-sea { fill: #a9ccc9; }
 .map-sheet > svg path:not(.map-sea, .map-plot) { fill: none; stroke-linecap: round; stroke-linejoin: round; }
@@ -276,14 +283,12 @@
    along the beach, and level names would run into each other and the path. */
 .pin span {
   position: absolute; left: 62%; bottom: 68%;
-  transform: rotate(-32deg); transform-origin: 0 100%;
-  white-space: nowrap; line-height: 1; font-size: 1.15rem;
+  transform: rotate(-38deg); transform-origin: 0 100%;
+  white-space: nowrap; line-height: 1; font-size: clamp(0.85rem, 1.45cqw, 1.15rem);
 }
-.pin.place span { font-size: 1.6rem; }
+.pin.place span { font-size: clamp(1.1rem, 1.9cqw, 1.6rem); }
 /* The first plot starts right beside it, so no slant. */
-@media (min-aspect-ratio: 1/1) {
-  .pin[data-place="-1"] span { left: 50%; bottom: 100%; transform: translateX(-50%); }
-}
+.pin[data-place="-1"] span { left: 50%; bottom: 92%; transform: translateX(-22%); }
 /* A plot's names fill it as a list. */
 .plot-names {
   position: absolute; z-index: 1;
@@ -303,7 +308,7 @@
 }
 .pin.plot { width: auto; padding: 0 0.6rem; }
 .pin.plot::before { content: none; }
-.pin.plot span { position: static; display: block; transform: none; font-size: 1.6rem; }
+.pin.plot span { position: static; display: block; transform: none; font-size: clamp(1.1rem, 1.9cqw, 1.6rem); }
 .pin:hover, .pin:focus-visible { color: #1c5563; z-index: 1; }
 .pin:hover span { text-decoration: underline; text-underline-offset: 0.15em; }
 
@@ -317,32 +322,12 @@
   color: var(--foam); background: #2f6470; padding: 0.15rem 0.35rem; border-radius: 2px;
 }
 .map-close {
-  position: absolute; right: 1.1rem; top: 1.1rem; padding: 0.7rem 0.9rem;
+  position: absolute; right: max(1rem, env(safe-area-inset-right)); bottom: calc(100% + 0.5rem); padding: 0.8rem 1.1rem;
   border: 0; border-radius: 3px; cursor: pointer;
   background: color-mix(in srgb, var(--ink) 72%, transparent); color: var(--foam);
   font: 0.7rem var(--mono); text-transform: uppercase; letter-spacing: 0.14em;
 }
 
-/* Tall screens: the sheet turned, sea down the left, labels beside the pins. */
-@media (max-aspect-ratio: 1/1) {
-  .map-sheet { aspect-ratio: 991 / 2520; width: min(94vw, 34rem); }
-  .map-wide { display: none; }
-  .map-tall { display: block; }
-  .pin, .you { left: calc(var(--z) * 100%); top: calc(var(--x) * 100%); }
-  .pin { height: 2rem; }
-  /* Beside the pin and level, past where the avatar's marker stands: half a
-     world unit landward, which is 6% of the sheet. The milestones read from the other side. */
-  .pin span { left: calc(50% + 6cqw + 0.9rem); bottom: 50%; transform: translateY(50%); }
-  .pin.step span { left: auto; right: 78%; }
-  /* The route passes behind these names here. */
-  .pin span { text-shadow: 0 0 3px #f0e4c4, 0 0 3px #f0e4c4, 0 0 5px #f0e4c4, 0 0 5px #f0e4c4, 0 0 7px #f0e4c4; }
-  .pin.plot { transform: translate(-50%, -50%) rotate(-90deg); }
-  .pin.plot span { transform: none; }
-  .you span { display: none; }
-  .map-close { right: auto; left: 1.1rem; }
-  /* Longer than the screen, so that the names have room: it scrolls. */
-  .map { max-height: 100dvh; overflow-y: auto; }
-}
 /* A phone on its side: the same sheet, smaller lettering. */
 @media (max-height: 480px) and (min-aspect-ratio: 1/1) {
   .pin { width: 2rem; height: 2rem; }
@@ -350,16 +335,7 @@
   .pin span { font-size: 0.8rem; }
   .pin.place span, .pin.plot span { font-size: 1.05rem; }
   .pin.plot { height: auto; }
-
-}
-
-@media (max-aspect-ratio: 1/1) {
-  .plot-names {
-    left: calc(var(--z0) * 100%); width: calc((var(--z1) - var(--z0)) * 100%);
-    top: calc(var(--x0) * 100%); height: calc((var(--x1) - var(--x0)) * 100%);
-  }
-  .plot-names ol { grid-template-columns: 1fr; }
-  .pin.project span { font-size: clamp(1rem, 4cqw, 1.3rem); }
+  .map-sheet { width: 46rem; }
 }
 
 /* Text over the live scene, so it needs the same lift the hero copy gets.

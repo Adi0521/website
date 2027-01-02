@@ -1,15 +1,14 @@
 /**
- * The map: a drawn sheet over the beach, with every place on it.
+ * The map: a drawn sheet that slides up from the bottom of the window, with
+ * every place on it and the beach still in view above.
  *
  * Walking is the fun way round; this is the sure one. So it is plain DOM: a
  * modal <dialog> whose places are real buttons in walking order, which gives
  * the keyboard and screen readers the whole beach without the scene.
  *
  * Everything on it is placed from layout.ts, the same numbers the signs stand
- * at, so moving a sign moves its pin. Each pin carries its position as two
- * fractions and page.css decides which is across and which is down: a wide
- * screen has the sea along the top, a tall one turns the sheet so the sea is
- * down the left and the labels still have room.
+ * at, so moving a sign moves its pin. On a narrow screen the sheet is wider
+ * than the window and slides sideways, the way the beach runs.
  */
 
 import { AT_PLOT, AT_START, PLOTS, START, WALK_SIGNS, fenceRuns, type Plot } from "./layout";
@@ -31,13 +30,10 @@ const esc = (s: string): string =>
   s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 
 /** The sheet's drawing: paper, sea, shoreline, ripples, the route, the name. */
-function drawing(tall: boolean): string {
-  const [w, h] = tall ? [H, W] : [W, H];
+function drawing(): string {
+  const [w, h] = [W, H];
   // A sheet point, from distance along the beach and distance up it.
-  const pt = (along: number, up: number): string => {
-    const [a, b] = tall ? [up, along] : [along, up];
-    return `${a.toFixed(1)} ${b.toFixed(1)}`;
-  };
+  const pt = (along: number, up: number): string => `${along.toFixed(1)} ${up.toFixed(1)}`;
   const world = (x: number, z: number): string => pt((x - VIEW.x0) * ALONG, (z - VIEW.z0) * UP);
   const line = (pts: string[]): string => `M${pts.join("L")}`;
 
@@ -49,7 +45,7 @@ function drawing(tall: boolean): string {
   for (let b = 0; b < h; b += 26) edge.push(`${(w - nudge(n++)).toFixed(1)} ${b}`);
   for (let a = w; a > 0; a -= 26) edge.push(`${a} ${(h - nudge(n++)).toFixed(1)}`);
   for (let b = h; b > 0; b -= 26) edge.push(`${nudge(n++).toFixed(1)} ${b}`);
-  const id = tall ? "map-paper-tall" : "map-paper-wide";
+  const id = "map-paper";
 
   const shore = (off: number): string[] => {
     const out: string[] = [];
@@ -116,11 +112,10 @@ function drawing(tall: boolean): string {
   const spur = line([START, ...WALK_SIGNS.slice(-2).map((s) => ({ x: s.x, z: s.z + 0.3 }))]
     .map((p) => world(p.x, p.z)));
 
-  const [nx, ny] = world(tall ? 2.6 : -0.9, -0.95).split(" ");
-  const name = `<text x="${nx}" y="${ny}" text-anchor="middle" dominant-baseline="middle"
-    ${tall ? `transform="rotate(-90 ${nx} ${ny})"` : ""}>Adi Kewalram</text>`;
+  const [nx, ny] = world(-0.9, -0.95).split(" ");
+  const name = `<text x="${nx}" y="${ny}" text-anchor="middle" dominant-baseline="middle">Adi Kewalram</text>`;
 
-  return `<svg class="${tall ? "map-tall" : "map-wide"}" viewBox="0 0 ${w} ${h}" aria-hidden="true">
+  return `<svg viewBox="0 0 ${w} ${h}" aria-hidden="true">
     <clipPath id="${id}"><path d="${line(edge)}Z"/></clipPath>
     <g clip-path="url(#${id})">
       <rect class="map-sand" width="${w}" height="${h}"/>
@@ -158,8 +153,9 @@ export function mapMarkup(): string {
   };
   return `
     <dialog class="map" aria-labelledby="map-title">
-      <div class="map-sheet">
-        ${drawing(false)}${drawing(true)}
+      <button type="button" class="map-close" data-map-close>Close</button>
+      <div class="map-scroll"><div class="map-sheet">
+        ${drawing()}
         <h2 id="map-title" class="visually-hidden">Map of the beach</h2>
         <ol>
           ${pin(AT_START, "Start", START.x, START.z, "place")}
@@ -185,8 +181,7 @@ export function mapMarkup(): string {
             <path d="M19 19q6 5 13 0M20 20l-7 6" fill="none" stroke="#1f55b5" stroke-width="4"/>
             <path d="M18 8.5h15M21 7V3h9v4z" fill="#c2281f" stroke="#c2281f" stroke-width="2.4"/>
           </svg><span>You</span></p>
-        <button type="button" class="map-close" data-map-close>Close</button>
-      </div>
+      </div></div>
     </dialog>`;
 }
 
@@ -222,7 +217,7 @@ export class BeachMap {
         // of opening the sign just arrived at.
         (document.activeElement as HTMLElement | null)?.blur();
         this.hooks.go(Number(place.dataset.place));
-      } else if (el === this.dialog || el.closest("[data-map-close]")) {
+      } else if (el === this.dialog || el.matches(".map-scroll") || el.closest("[data-map-close]")) {
         this.dialog.close(); // the backdrop counts as the dialog itself
       }
     });
@@ -240,8 +235,8 @@ export class BeachMap {
     this.dialog.querySelector<HTMLElement>(".you")!.style.cssText = frac(x, z);
     this.hooks.onToggle(true);
     this.dialog.showModal();
-    // A tall sheet can be longer than the screen: start where the bird is.
-    this.dialog.querySelector(".you")!.scrollIntoView({ block: "center" });
+    // The sheet can be wider than the screen: start where the bird is.
+    this.dialog.querySelector(".you")!.scrollIntoView({ inline: "center", block: "nearest" });
   }
 
   dispose(): void {

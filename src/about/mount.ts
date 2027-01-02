@@ -142,6 +142,13 @@ export class AboutStations {
         this.hoverPrint = -1;
         return false;
       }
+      // The note on the castle stands for the letter it points at.
+      if (this.castle?.overNote(ro, rd) && Math.abs(beach.camera.target[0]) < CASTLE_SEEN) {
+        this.hoverPrint = -1;
+        this.hoverBoard = LETTER;
+        if (click) this.openSign(LETTER);
+        return true;
+      }
       const m = this.printAt(ro, rd);
       this.hoverPrint = m;
       if (m < 0) return false;
